@@ -86,6 +86,18 @@ import Testing
 }
 
 @Suite struct ConfigTests {
+    @Test func columnsDefaultOnAndRoundTripIndependentlyOfReadingsAndMotion() throws {
+        #expect(try Config.decode(Data("{}".utf8)).columns)
+        var config = try Config.decode(Data(#"{ columns: false, motion: true, hidden: ["power"] }"#.utf8))
+        #expect(!config.columns)
+        #expect(config.motion)
+        #expect(config.shown.contains(.cpu) && config.shown.contains(.gpu))
+        #expect(!config.shown.contains(.power))
+        #expect(try Config.decode(JSONEncoder().encode(config)) == config)
+        config.columns = true
+        #expect(try Config.decode(JSONEncoder().encode(config)) == config)
+    }
+
     @Test func dnsDisplayDefaultsOnAndCanBeHiddenWithoutChangingOtherModules() throws {
         var config = try Config.decode(Data(#"{ hidden: ["gpu"] }"#.utf8))
         #expect(config.shown.contains(.dns))

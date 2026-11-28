@@ -502,6 +502,10 @@ final class DNSWiFiRulesContent: NSView {
             Strings.pick("Wi-Fi name access required", "需要读取 Wi-Fi 名称")
         case .locationServicesDisabled:
             Strings.pick("Location Services are off", "系统定位服务已关闭")
+        case .waitingForAuthorizationInteraction:
+            Strings.pick("Waiting to authorize", "等待授权时机")
+        case .authorizationCancelled:
+            Strings.pick("Authorization cancelled", "已取消授权")
         case .needsNetworkAuthorization:
             Strings.pick("Network authorization required", "需要网络授权")
         case .applying: Strings.pick("Applying DNS…", "正在应用 DNS…")
@@ -514,7 +518,8 @@ final class DNSWiFiRulesContent: NSView {
         switch phase {
         case .active: PanelStyle.normalColor
         case .blocked: PanelStyle.criticalColor
-        case .needsWiFiAccess, .locationServicesDisabled, .needsNetworkAuthorization:
+        case .needsWiFiAccess, .locationServicesDisabled, .authorizationCancelled,
+            .needsNetworkAuthorization:
             PanelStyle.warningColor
         default: PanelStyle.secondaryColor
         }

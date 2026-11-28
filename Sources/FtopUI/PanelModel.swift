@@ -22,6 +22,7 @@ public final class PanelModel {
     /// The process rankings as shown, which change less often than the readings do.
     private var cpuRanking = SteadyRanking.cpu
     private var memoryRanking = SteadyRanking.memory
+    private var gpuRanking = SteadyRanking.gpu
     private var downloadRanking = SteadyRanking.download
     private var uploadRanking = SteadyRanking.upload
 
@@ -40,7 +41,8 @@ public final class PanelModel {
     /// Returns true when the change can alter the size of the current layout.
     @discardableResult
     public func apply(_ new: Config) -> Bool {
-        let layoutChanged = new.shown != config.shown || new.maxProcesses != config.maxProcesses || new.language != config.language
+        let layoutChanged =
+            new.shown != config.shown || new.maxProcesses != config.maxProcesses || new.language != config.language || new.columns != config.columns
         let trafficModuleChanged = new.shown.contains(.processes) != config.shown.contains(.processes)
         let enteringTraffic = new.processSort.isNetwork && !config.processSort.isNetwork
         // The sampler owns the grace period and continues delivering current traffic
@@ -48,11 +50,15 @@ public final class PanelModel {
         let trafficStatus = snapshot?.processes.value?.networkStatus
         let staleTraffic = trafficStatus?.isAvailable == true && snapshot.map { Date().timeIntervalSince($0.time) > 6 } == true
         let trafficCollectionChanged = trafficModuleChanged || (enteringTraffic && (trafficStatus == nil || trafficStatus == .notCollected || staleTraffic))
+        let gpuCollectionChanged =
+            trafficModuleChanged || new.processSort == .gpu && config.processSort != .gpu
+            || new.processSort != .gpu && config.processSort == .gpu
         config = new
         Strings.language = new.language
         if trafficCollectionChanged {
             resetProcessNetwork(loading: new.processSort.isNetwork && new.shown.contains(.processes))
         }
+        if gpuCollectionChanged { resetProcessGPU(loading: new.processSort == .gpu && new.shown.contains(.processes)) }
         if layoutChanged { sizes = [:] }
         return layoutChanged
     }
@@ -78,6 +84,22 @@ public final class PanelModel {
         self.snapshot = snapshot
     }
 
+    public func resetProcessGPU(loading: Bool) {
+        gpuRanking = .gpu
+        var latest = snapshot
+        if loading, latest == nil {
+            latest = Snapshot(
+                time: Date(), cpu: .unavailable(Strings.noReading), memory: .unavailable(Strings.noReading), network: .unavailable(Strings.noReading),
+                processes: .unavailable(Strings.noReading), gpu: .unavailable(Strings.noReading), power: .unavailable(Strings.noReading))
+        }
+        guard var latest, var list = latest.processes.value ?? (loading ? ProcessList(top: [], coversAllUsers: false) : nil) else { return }
+        list.byGPU = []
+        list.gpuStatus = loading ? .loading : .notCollected
+        list.gpuNote = nil
+        latest.processes = .value(list)
+        snapshot = latest
+    }
+
     /// Returns true when the core counts changed, which changes every layout's size.
     @discardableResult
     public func ingest(_ new: Snapshot) -> Bool {
@@ -87,7 +109,7 @@ public final class PanelModel {
             // Rows stay where they are while the pointer is on them, so a click lands on the row it was aimed at.
             new.processes = .value(
                 list.steadied(
-                    cpu: &cpuRanking, memory: &memoryRanking, download: &downloadRanking, upload: &uploadRanking,
+                    cpu: &cpuRanking, memory: &memoryRanking, gpu: &gpuRanking, download: &downloadRanking, upload: &uploadRanking,
                     elapsed: elapsed, hold: canvas.pointerOnProcesses))
         }
         snapshot = new
@@ -116,6 +138,7 @@ public final class PanelModel {
     private func builder(scale: Double, live: Bool) -> SceneBuilder {
         var builder = SceneBuilder(snapshot: live ? snapshot : nil, machine: machine, modules: config.shown, style: style(scale: scale))
         builder.processSort = config.processSort
+        builder.showsColumns = config.columns
         builder.dns = live ? dns : DNSState()
         return builder
     }
@@ -141,7 +164,7 @@ public final class PanelModel {
         let modules = config.shown
         var choice = LayoutLadder.choose(
             available: Extent(width: size.width, height: size.height), maxProcesses: config.maxProcesses, showsProcesses: showsProcesses,
-            measure: measure, stretch: { SceneBuilder.stretchLimit($0, modules: modules) })
+            measure: measure, stretch: { SceneBuilder.stretchLimit($0, modules: modules, showsColumns: self.config.columns) })
         // Whole percents keep the font caches small while the window is dragged.
         let steps: Double = coarse ? 20 : 100
         choice.scale = max(LayoutLadder.minimumMicroScale, (choice.scale * steps).rounded(.down) / steps)
@@ -156,7 +179,7 @@ public final class PanelModel {
             natural = self.size(of: choice)
         }
         // Then let the parts that can grow take what is left, in whole points.
-        let limit = SceneBuilder.stretchLimit(choice.candidate, modules: modules)
+        let limit = SceneBuilder.stretchLimit(choice.candidate, modules: modules, showsColumns: config.columns)
         choice.extraWidth = min(limit.width, max(0, (size.width - natural.width).rounded(.down)) / choice.scale)
         choice.extraHeight = min(limit.height, max(0, (size.height - natural.height).rounded(.down)) / choice.scale)
         // Scene sizes are rounded up to whole points; take back any point that rounding added.

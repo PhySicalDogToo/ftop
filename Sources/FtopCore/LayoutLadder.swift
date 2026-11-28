@@ -40,6 +40,15 @@ public struct LayoutCandidate: Hashable, Sendable, Codable {
         self.strip = strip
         self.memoryList = memoryList
     }
+    /// Whether this composition has process content to supply a requested metric.
+    public var showsProcessRanking: Bool {
+        switch tier {
+        case .detailed, .full, .compact, .corner: processCount > 0
+        case .strip: strip == .rich
+        case .micro: false
+        }
+    }
+
 }
 
 public struct Extent: Sendable, Equatable {
@@ -108,7 +117,15 @@ public enum LayoutLadder {
         // More detail per core comes before more process rows; both come before dropping processes.
         for count in counts { add(.detailed, count) }
         for count in counts { add(.full, count) }
-        if showsProcesses { add(.compact, 3) }
+        if showsProcesses {
+            add(.compact, 3)
+            // Narrow windows keep the corner's compact statistics and spend each
+            // additional row of height on the same process ranking. Do not make
+            // them cross the wider full/compact minimum just to show a list.
+            for count in stride(from: min(24, max(3, maxProcesses)), through: 1, by: -1) {
+                list.append(LayoutCandidate(tier: .corner, processCount: count))
+            }
+        }
         add(.detailed, 0)
         add(.full, 0)
         add(.compact, 0)

@@ -1,5 +1,7 @@
 # Refresh Wi-Fi DNS intent after authorization
 
+> Authorization recovery is updated by `2026-11-18-dns-interactive-recovery.md`: system denials can recover on a new interactive episode; explicit user cancellation still requires Save & Apply.
+
 > The immediate stop on one external edit below is historical: the 2026-11-04
 > bounded-reassertion request supersedes that part only. Authorization, fresh-read
 > boundaries and failed/uncertain-write protections remain unchanged. See

@@ -44,7 +44,7 @@ private let demoFrameCount = ProcessInfo.processInfo.environment["FTOP_DEMO_FRAM
 @MainActor
 @Suite struct RenderTests {
     static let sizes: [(Double, Double)] = [
-        (96, 32), (400, 30), (760, 30), (90, 330), (270, 150), (300, 420), (300, 640), (445, 820), (480, 260), (660, 230), (860, 820),
+        (96, 32), (400, 30), (760, 30), (90, 330), (270, 150), (250, 434), (258, 434), (258, 650), (300, 420), (300, 640), (445, 820), (480, 260), (660, 230), (860, 820),
         (1000, 435), (1049, 500), (1400, 800), (1700, 1000), (700, 1000),
     ]
 
@@ -100,7 +100,7 @@ private let demoFrameCount = ProcessInfo.processInfo.environment["FTOP_DEMO_FRAM
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (groups, palette) in [[2, 4, 6], [2, 2, 4, 4]].flatMap({ groups in PaletteID.allCases.map { (groups, $0) } }) {
             for dark in [true, false] {
-                for (width, height) in [(400.0, 30.0), (270.0, 150.0), (300.0, 420.0), (660.0, 230.0)] {
+                for (width, height) in [(400.0, 30.0), (270.0, 150.0), (250.0, 434.0), (258.0, 650.0), (300.0, 420.0), (660.0, 230.0)] {
                     let model = PanelModel()
                     var config = Config()
                     config.motion = false

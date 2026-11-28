@@ -349,6 +349,7 @@ public final class PanelCanvasView: NSView {
             if !moveOnly { barsView.update(item, style: style) }
         } else {
             barsView.isHidden = true
+            barsView.clear()
         }
         if let item = scene.gpuBar {
             gpuBarView.isHidden = false
@@ -357,6 +358,7 @@ public final class PanelCanvasView: NSView {
             if !moveOnly { gpuBarView.update(item, style: style) }
         } else {
             gpuBarView.isHidden = true
+            gpuBarView.clear()
         }
         if arcsView.frame != frame { arcsView.frame = frame }
         if !moveOnly { arcsView.update(scene.arcs, style: style) }
@@ -568,7 +570,8 @@ final class ControlsView: NSView {
 /// window so it is never cut off by the panel's edge, however small the panel is.
 @MainActor
 final class ChipWindow: NSPanel {
-    private let label = NSTextField(labelWithString: "")
+    let label = ChipWindow.makeLabel()
+    private static let measuringLabel = makeLabel()
     private var placedAt = NSPoint.zero
     private var placedText = ""
     private var placedVisibleFrame: NSRect?
@@ -592,21 +595,19 @@ final class ChipWindow: NSPanel {
         let available = visibleFrame.insetBy(dx: insetX, dy: insetY)
         let maximumWidth = max(1, min(PanelStyle.chipMaxWidth, available.width))
         let maximumTextWidth = max(1, maximumWidth - PanelStyle.chipPaddingX * 2)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byCharWrapping
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph]
-
+        // NSTextFieldCell reserves drawing space of its own. Bare NSString
+        // widths omit that space: a nominally single-line label can wrap its last
+        // glyph into a clipped second line (for example CPU becoming CP).
+        let field = measuringLabel
         func measure(_ value: String) -> (size: NSSize, textSize: NSSize) {
-            let naturalWidth =
-                value.components(separatedBy: "\n").map {
-                    ($0 as NSString).size(withAttributes: attributes).width
-                }.max() ?? 0
-            let textWidth = min(maximumTextWidth, max(1, ceil(naturalWidth)))
-            let bounds = (value as NSString).boundingRect(
-                with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
-            let textHeight = ceil(max(bounds.height, font.ascender - font.descender))
-            let singleLine = !value.contains("\n") && naturalWidth <= textWidth
+            field.stringValue = value
+            let natural = field.cell?.cellSize ?? .zero
+            let textWidth = min(maximumTextWidth, max(1, ceil(natural.width)))
+            let measured =
+                field.cell?.cellSize(
+                    forBounds: NSRect(x: 0, y: 0, width: textWidth, height: .greatestFiniteMagnitude)) ?? .zero
+            let textHeight = ceil(max(measured.height, font.ascender - font.descender))
+            let singleLine = !value.contains("\n") && natural.width <= textWidth
             // Preserve the established 20-point chip for ordinary short hovers.
             let height = singleLine ? PanelStyle.chipMinHeight : max(PanelStyle.chipMinHeight, textHeight + PanelStyle.chipPaddingY * 2)
             return (NSSize(width: min(maximumWidth, textWidth + PanelStyle.chipPaddingX * 2), height: height), NSSize(width: textWidth, height: textHeight))
@@ -637,6 +638,17 @@ final class ChipWindow: NSPanel {
         return Presentation(text: shown, frame: frame, textFrame: textFrame, omittedLines: omitted)
     }
 
+    private static func makeLabel() -> NSTextField {
+        let field = NSTextField(labelWithString: "")
+        field.font = font
+        field.lineBreakMode = .byCharWrapping
+        field.maximumNumberOfLines = 0
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.cell?.usesSingleLineMode = false
+        return field
+    }
+
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isOpaque = false
@@ -650,18 +662,15 @@ final class ChipWindow: NSPanel {
         background.wantsLayer = true
         background.layer?.cornerRadius = PanelStyle.chipCornerRadius
         background.layer?.cornerCurve = .continuous
-        label.font = Self.font
-        label.lineBreakMode = .byCharWrapping
-        label.maximumNumberOfLines = 0
-        label.cell?.wraps = true
-        label.cell?.isScrollable = false
-        label.cell?.usesSingleLineMode = false
         background.addSubview(label)
         contentView = background
     }
 
     func show(_ text: String, above point: NSPoint, parent: NSWindow) {
-        guard let background = contentView else { return }
+        guard parent.isVisible, let background = contentView else {
+            dismiss()
+            return
+        }
         if appearance?.name != parent.effectiveAppearance.name || !isVisible {
             appearance = parent.effectiveAppearance
             background.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -678,14 +687,25 @@ final class ChipWindow: NSPanel {
         placedText = text
         placedVisibleFrame = visible
         let presentation = Self.presentation(text, above: anchor, visibleFrame: visible)
-        if label.stringValue != presentation.text { label.stringValue = presentation.text }
-        label.preferredMaxLayoutWidth = presentation.textFrame.width
-        label.frame = presentation.textFrame
-        if presentation.frame != frame { setFrame(presentation.frame, display: true) }
+        prepare(presentation)
         if parent.childWindows?.contains(self) != true {
             level = parent.level
             parent.addChildWindow(self, ordered: .above)
         }
+        // An attached child may have been ordered out by a parent visibility
+        // change. Attachment alone does not restore its on-screen presentation.
+        if !isVisible { orderFront(nil) }
+    }
+
+    /// Set the window/content geometry before laying out its label. This also
+    /// permits offscreen verification without ordering any application window.
+    func prepare(_ presentation: Presentation) {
+        if presentation.frame != frame { setFrame(presentation.frame, display: false) }
+        if label.stringValue != presentation.text { label.stringValue = presentation.text }
+        label.preferredMaxLayoutWidth = presentation.textFrame.width
+        label.frame = presentation.textFrame
+        label.needsDisplay = true
+        contentView?.needsDisplay = true
     }
 
     func dismiss() {

@@ -61,6 +61,8 @@ public struct Config: Sendable, Codable, Equatable {
     public var interval: Double = 1
     /// Columns ease to each new value.
     public var motion: Bool = true
+    /// Draw the CPU and GPU columns; their numeric readings remain when disabled.
+    public var columns: Bool = true
     /// Most process rows a large window may show.
     public var maxProcesses: Int = 24
     /// What the process list is ranked by.
@@ -85,6 +87,7 @@ public struct Config: Sendable, Codable, Equatable {
         language = try container.decodeIfPresent(Language.self, forKey: .language) ?? defaults.language
         interval = try container.decodeIfPresent(Double.self, forKey: .interval) ?? defaults.interval
         motion = try container.decodeIfPresent(Bool.self, forKey: .motion) ?? defaults.motion
+        columns = try container.decodeIfPresent(Bool.self, forKey: .columns) ?? defaults.columns
         maxProcesses = try container.decodeIfPresent(Int.self, forKey: .maxProcesses) ?? defaults.maxProcesses
         processSort = try container.decodeIfPresent(ProcessSort.self, forKey: .processSort) ?? defaults.processSort
         floating = try container.decodeIfPresent(Bool.self, forKey: .floating) ?? defaults.floating
@@ -163,10 +166,14 @@ public struct Config: Sendable, Codable, Equatable {
           // "Reduce motion" is on.
           motion: true,
 
+          // Draw CPU/GPU columns and their frequency markers. Off keeps numeric readings
+          // while removing the columns' drawing and animation work.
+          columns: true,
+
           // Most process rows a large window may show (3 to 24).
           maxProcesses: 24,
 
-          // What the process list is ranked by: "cpu", "memory", "download", or "upload".
+          // What the process list is ranked by: "cpu", "memory", "gpu", "download", or "upload".
           // Traffic is read only while a network ranking is selected and processes are shown.
           processSort: "cpu",
 

@@ -2,17 +2,17 @@
 <h1 align="center">ftop · personal enhanced edition</h1>
 <p align="center">
   A native floating monitor for Apple Silicon Macs,<br>
-  enhanced with per-Wi-Fi DNS switching and per-process network rankings.
+  enhanced with per-Wi-Fi DNS switching and per-process GPU/network rankings.
 </p>
 <p align="center"><a href="README.zh-CN.md">中文说明</a></p>
 
 <p align="center"><img src="docs/media/live.gif" width="760" alt="ftop floating panel"></p>
 
 This is my personal fork of ftop. It keeps the quiet, adaptive macOS monitor and
-focuses on two additions I use every day:
+focuses on additions I use every day:
 
 - choose system DNS automatically for each Wi-Fi;
-- rank applications by current download and upload activity.
+- rank applications by current download/upload and driver-reported GPU activity.
 
 ## Main addition: Wi-Fi DNS rules
 
@@ -50,15 +50,23 @@ for the full read-only snapshot, or run:
 ftop dns --json
 ```
 
-## Process network rankings
+## Process rankings
 
-The process list can rank apps by CPU, memory, download or upload. Network rows use
+The process list can rank apps by CPU, memory, GPU, download or upload. Every visible
+list has the same metric switches; the rich strip cycles via its ranking badge.
+Network rows use
 the native TCP/UDP socket activity reported by macOS and show **Reading data…** until
 the first samples arrive. Switching away keeps collection alive for 20 seconds so a
 quick return can reuse it; hiding the panel or disabling Processes stops it.
 
 Proxy and TUN traffic may appear under both the original app and the proxy. These
 rankings are application activity, not physical-interface totals.
+
+GPU rows use driver-reported execution time per second. They are collected only
+while a GPU process ranking is visible, without extra helper privileges. Counters
+may be unavailable, incomplete or published late; overlapping work can exceed 100%.
+These values do not sum to the panel's overall GPU utilization. First observations
+need a baseline, and unknown readings stay unavailable.
 
 ## Monitor
 
@@ -72,6 +80,10 @@ clipping or empty space. It shows current state only:
 - system power and available temperature sensors;
 - grouped application processes with native icons;
 - current system DNS.
+
+Right-click and turn **Columns** off to remove CPU/GPU column drawing and animation
+while keeping numerical readings. Whole-machine power also appears in flat strips
+when Power is enabled.
 
 Unavailable hardware readings remain unavailable instead of being displayed as zero.
 
@@ -106,16 +118,16 @@ ftop doctor --network   # inspect process-network collection
 ```
 
 - Drag an edge to change layout; right-click for settings.
-- Use **More → Process ranking** for CPU, memory, download or upload.
+- Use the ranking badges or **More → Process ranking** for CPU, memory, GPU, download or upload.
 - Use **More → Wi-Fi DNS rules** to configure the default and exact rules.
 - `sudo ftop grant` optionally enables system-process visibility through the small,
   argument-free helper included in the source tree.
 
 ## Validation and scope
 
-The current build is `0.2.6 (19)`. `scripts/check.sh` validates strict formatting, a
+The current build is `0.2.6 (25)`. `scripts/check.sh` validates strict formatting, a
 warning-free build and two complete test runs. DNS writes in tests use fake
-backends. [Build 19 validation](docs/progress/2026-11-09.md)
+backends. [Build 25 validation](docs/evidence/2026-11-28-columns-strip-power/validation.md)
 
 ftop supports English and Chinese. It intentionally has no history graphs or disk
 panel. Private macOS sensor APIs can change with a system update; missing values are

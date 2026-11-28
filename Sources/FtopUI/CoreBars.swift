@@ -136,6 +136,23 @@ final class CoreBarsView: NSView {
     /// The canvas handles the pointer for the whole panel.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// Release the layer tree and pending follow animations when columns are not
+    /// part of the Scene. Merely hiding the view keeps those animations alive.
+    func clear() {
+        guard item != nil || !columns.isEmpty else { return }
+        withoutAnimation {
+            for column in columns {
+                column.track.removeAllAnimations()
+                column.fill.removeAllAnimations()
+                column.tick.removeAllAnimations()
+                column.track.removeFromSuperlayer()
+            }
+            columns = []
+            item = nil
+            highlighted = nil
+        }
+    }
+
     func update(_ item: BarsItem, style: PanelStyle) {
         let old = self.item
         let structureChanged =

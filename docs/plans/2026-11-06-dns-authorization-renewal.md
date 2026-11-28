@@ -1,5 +1,7 @@
 # On-demand native DNS authorization renewal
 
+> Authorization recovery is updated by `2026-11-18-dns-interactive-recovery.md`: system denials can recover on a new interactive episode; explicit user cancellation still requires Save & Apply.
+
 Owner request: actively ask for administrator authorization when a DNS rule write
 needs renewed credentials, rather than requiring a second Save & Apply.
 

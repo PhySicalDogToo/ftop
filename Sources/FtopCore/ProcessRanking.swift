@@ -29,6 +29,7 @@ public struct SteadyRanking: Sendable {
     /// For process traffic in bytes per second, with an independent state per direction.
     public static var download: SteadyRanking { SteadyRanking(relative: 0.12, margin: 1_000, fall: 4) }
     public static var upload: SteadyRanking { .download }
+    public static var gpu: SteadyRanking { SteadyRanking(relative: 0.12, margin: 1, fall: 4) }
 
     /// The order to show `entries` in, `elapsed` seconds after the last call. With `hold`
     /// nothing already listed changes rank; entries that left are dropped and new ones go last.
@@ -81,7 +82,7 @@ extension ProcessList {
     }
 
     /// Keeps the existing CPU and memory call site available without owning any
-    /// traffic ranking state. New callers should use the four-ranking overload.
+    /// traffic ranking state. UI callers use the five-ranking overload, including independent GPU state.
     public func steadied(cpu: inout SteadyRanking, memory: inout SteadyRanking, elapsed: Double, hold: Bool) -> ProcessList {
         var list = self
         list.top = Self.arrange(top, ranking: &cpu, elapsed: elapsed, hold: hold) { $0.usageAvailable ? $0.cpuPercent : nil }
@@ -106,4 +107,19 @@ extension ProcessList {
         }
         return list
     }
+    /// GPU has its own order and never borrows CPU or memory readings.
+    public func steadied(
+        cpu: inout SteadyRanking, memory: inout SteadyRanking, gpu: inout SteadyRanking,
+        download: inout SteadyRanking, upload: inout SteadyRanking, elapsed: Double, hold: Bool
+    ) -> ProcessList {
+        var list = steadied(cpu: &cpu, memory: &memory, download: &download, upload: &upload, elapsed: elapsed, hold: hold)
+        if gpuStatus.isAvailable {
+            list.byGPU = Self.arrange(byGPU, ranking: &gpu, elapsed: elapsed, hold: hold) { $0.gpuPercent }
+        } else {
+            _ = gpu.step([], elapsed: elapsed, hold: hold)
+            list.byGPU = []
+        }
+        return list
+    }
+
 }

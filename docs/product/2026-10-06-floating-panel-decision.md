@@ -699,6 +699,73 @@ stored module order, which must not move basic information below the ranking.
   Actual collection errors and the existing proxy/TUN attribution scope remain.
   In grace, the process card can still display freshly sampled traffic.
 
+## Amendment: narrow tall panels add ranking rows (2026-11-28)
+
+The owner reported a corner-width panel with empty space above and below its
+statistics during vertical resize, then a large shrink on release. Processes were
+enabled, but the richer layouts required more width than the corner.
+
+- A corner-width panel may keep its compact statistics and add the selected
+  process ranking underneath, after DNS and every other basic reading.
+- Add one row at a time up to the configured maximum instead of requiring a jump
+  to a wider composition. Reuse the existing app badges, figures and process card.
+- Keep the normal type scale and bounded core-column stretch. Geometry comes from
+  reserved field widths, never from current readings or the number of sampled apps.
+- Existing detailed/full forms win when they fit nearly as well. Hidden processes
+  and the maximum-row setting are respected; no content is forced back on.
+- Save the new layout choice even when its frame already matches; restart must
+  restore the selected rows rather than the former short corner.
+- The panel still hugs its Scene. Drag and release should choose equivalent useful
+  tall content, so supported tall sizes retain their height with only rounding-level
+  adjustment, rather than returning to the old short corner panel.
+
+## Amendment: reachable ranking controls and GPU activity (2026-11-28)
+
+The owner requested switching at ordinary narrow/tall sizes, GPU ranking, and
+complete reliable selector descriptions.
+
+- Every actual list has a fixed row of CPU, memory, GPU, download and upload badge
+  switches, including while readings are empty, loading or unavailable. The rich
+  strip's current ranking badge cycles through the same modes. More remains the
+  entry for forms without a process list. Reuse glyphs, palette and button style.
+- Reserve selector geometry before fitting list rows. Never grow the panel based
+  on current samples, and keep all statistics and DNS above a stacked ranking.
+- Hover descriptions measure the native text cell including its drawing insets;
+  long descriptions wrap and fit the screen. Refresh a hidden attached child when
+  needed and do not show tips for hidden panels. Cards keep their existing hover
+  suppression. The owner performs actual pointer/resize verification.
+- GPU rows rank independent driver-reported GPU execution time per wall second,
+  expressed as a percentage, from available graphics clients. Sum stable-client
+  deltas before grouping processes/apps; a fresh/reset/unknown counter is never 0.
+  Unknown values do not borrow CPU or memory and old snapshots retain nil defaults.
+- GPU timing can overlap or publish late, so rates may exceed 100 and do not sum
+  to the global GPU utilization. Explain this scope in hover and the process card;
+  no usage-share arc. Missing drivers/APIs/permissions yield an unavailable state.
+- Read GPU process counters only for a visible requested GPU ranking, on the existing
+  sampler queue/timer. No new helper privilege, persistent child or background
+  collection loop. Stop/wake clears old baselines. Network grace stays unchanged.
+
+## Amendment: optional columns and power in strips (2026-11-28)
+
+The owner requested a column-drawing switch and reported missing power even in
+very wide flat windows. This supersedes the older decision to omit strip power.
+
+- The existing control block adds a **Columns** round switch, default on, stored
+  as `columns`. Off removes CPU/GPU column drawing, frequency markers, numbered
+  captions and their animation layers. Their numeric badges/readings remain, as
+  do memory meters, rankings, DNS and existing sensor collection.
+- Disabled columns reserve no height or mini-column width and receive no height
+  stretch. Stack statistics above rankings when no columns can balance a tall
+  neighboring list; ranking columns still expand horizontally when appropriate.
+  Refit the existing window on a toggle.
+- Rich/plain horizontal strips and the vertical strip show whole-machine watts
+  when power is enabled, using the neutral laptop badge and existing hover scope.
+  Fixed widest-value reservation applies; unavailable is a dash, never GPU watts.
+  Compact/micro keep their existing priority degradation.
+- No per-frame application work or new timer is introduced. Remove pending column
+  animations and detach their layer trees when they leave the Scene. Sensor and
+  remaining badge/row animation cost is separate. Real interaction is owner-tested.
+
 ## Rejected by the owner (do not reintroduce)
 
 - A processor figure larger than the figures beside it (2026-10-08): the core columns

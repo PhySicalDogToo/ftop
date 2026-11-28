@@ -32,6 +32,7 @@ import Testing
 
     static func scene(_ model: PanelModel, _ choice: LayoutChoice, snapshot: Snapshot?) -> Scene {
         var builder = SceneBuilder(snapshot: snapshot, machine: model.machine, modules: model.config.shown, style: model.style(scale: choice.scale))
+        builder.showsColumns = model.config.columns
         builder.dns = model.dns
         return builder.build(choice)
     }

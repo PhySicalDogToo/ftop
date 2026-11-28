@@ -1,0 +1,19 @@
+{
+  "schema": "IOAccelerator descendants conforming to AGXDeviceUserClient; IOUserClientCreator + AppUsage[].accumulatedGPUTime, direct total takes precedence if present",
+  "native_client_count": 122,
+  "reported_counter_records": 68,
+  "reported_shape": "API, accumulatedGPUTime, lastSubmittedTime; no stable per-record identifier",
+  "gpu_test_seconds": 0.03509133336774539,
+  "driver_delta": 33901875,
+  "driver_delta_as_nanoseconds_seconds": 0.033901875,
+  "ratio_to_metal_gpu_time": 0.9661039278479314,
+  "read_benchmark": {
+    "scans": 40,
+    "reporting_clients": 46,
+    "mean_ms": 1.4216614588804077,
+    "p95_ms": 2.3570416524307802,
+    "max_ms": 4.515916662057862
+  },
+  "limits": "Undocumented driver counters, incomplete coverage possible, percent can exceed100 with overlapping GPU work; not a global utilization share",
+  "apple_reference": "https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime"
+}

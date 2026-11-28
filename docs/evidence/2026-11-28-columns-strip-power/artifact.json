@@ -1,0 +1,12 @@
+{
+  "version": "0.2.6",
+  "build": "25",
+  "zip_sha256": "d0460f34823ab46977af54dc99d24ef7ae0b668efaf2699eb06da0318a59bc48",
+  "panel_sha256": "3ab1588d36e8b4e822dfac8fc407c6d96eb3cca4157e5af9debbd2cba4825a8e",
+  "zip_bytes": 1946135,
+  "signature": "ad hoc, verified, not notarized",
+  "round_trip": "contents and file modes match",
+  "app": "Ftop-build25.app",
+  "archive": "Ftop-0.2.6-build.25-arm64.zip",
+  "tag": "v0.2.6-build.25"
+}

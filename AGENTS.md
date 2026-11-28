@@ -37,6 +37,11 @@
   environment reads, and file writes.
 
 ## Workflow and artifacts
+- Once a requested change's basic functionality is usable, deliver an early local
+  development App for the owner to test while regression checks, polish, and
+  performance work continue. Clearly label it as a development build and state
+  what works and what remains unverified. Put it in Downloads without replacing,
+  installing, or launching the owner's existing app.
 - Project profile: docs/agents/project-profile.md — read before choosing commands,
   artifact locations, or terminology; skipping it reintroduces defaults that do not
   fit this project.

@@ -33,6 +33,18 @@ protocol DNSWiFiRulesMonitoring: AnyObject {
 
 extension DNSWiFiMonitor: DNSWiFiRulesMonitoring {}
 
+@MainActor
+protocol DNSAuthorizationInteractionMonitoring: AnyObject {
+    var snapshot: DNSAuthorizationInteractionSnapshot { get }
+    var onChange: (() -> Void)? { get set }
+    func start()
+    func stop()
+    func refresh()
+    func confirmUserInteraction()
+}
+
+extension DNSAuthorizationInteractionMonitor: DNSAuthorizationInteractionMonitoring {}
+
 /// Connects exact-name Wi-Fi events to the existing verified DNS transaction.
 /// Authorization always ends at a new read boundary, never at an old write target.
 @MainActor
@@ -48,6 +60,7 @@ final class DNSWiFiRulesCoordinator {
 
     private let runtime: any DNSWiFiRulesRunning
     private let wifi: any DNSWiFiRulesMonitoring
+    private let interaction: any DNSAuthorizationInteractionMonitoring
     private let store: DNSWiFiRulesStore
     private let readWiFi: @Sendable (DNSWiFiPermission) -> DNSWiFiReading
     private let readDNS: @Sendable () -> DNSState
@@ -65,12 +78,16 @@ final class DNSWiFiRulesCoordinator {
     private var actions = 0
     private var pendingEvent = false
     private var stopped = false
-    private var authorizationDeclined = false
+    private var sessionInvalidated = false
+    private var authorizationCancelled = false
+    private var failedAuthorizationGeneration: UInt64?
+    private var authorizationFailure: String?
 
     init(
         runtime: any DNSWiFiRulesRunning = DNSWiFiRulesRuntime(),
         wifi: any DNSWiFiRulesMonitoring = DNSWiFiMonitor(),
         store: DNSWiFiRulesStore = DNSWiFiRulesStore(),
+        interaction: any DNSAuthorizationInteractionMonitoring = DNSAuthorizationInteractionMonitor(),
         readWiFi: @escaping @Sendable (DNSWiFiPermission) -> DNSWiFiReading = DNSWiFiReader.read,
         readDNS: @escaping @Sendable () -> DNSState = DNSReader.read,
         debounce: Duration = .milliseconds(350),
@@ -79,6 +96,7 @@ final class DNSWiFiRulesCoordinator {
         self.runtime = runtime
         self.wifi = wifi
         self.store = store
+        self.interaction = interaction
         self.readWiFi = readWiFi
         self.readDNS = readDNS
         self.debounce = debounce
@@ -104,15 +122,18 @@ final class DNSWiFiRulesCoordinator {
                 ))
         }
         wifi.onChange = { [weak self] in self?.networkChanged() }
+        interaction.onChange = { [weak self] in self?.interactionChanged() }
     }
 
     func start() {
         stopped = false
         guard configurationLoaded, rulesActive else {
             wifi.stop()
+            interaction.stop()
             refreshPassive()
             return
         }
+        interaction.start()
         wifi.start()
         if wifi.permission != .authorized {
             status = needsWiFiAccessStatus()
@@ -121,6 +142,8 @@ final class DNSWiFiRulesCoordinator {
     }
 
     func show() {
+        if rulesActive { interaction.start() }
+        interaction.confirmUserInteraction()
         if panel?.isShown != true {
             let view = DNSWiFiRulesPanel()
             view.onSaveConfiguration = { [weak self] draft in
@@ -149,6 +172,7 @@ final class DNSWiFiRulesCoordinator {
         passiveRead = nil
         runtime.requestStop()
         wifi.stop()
+        interaction.stop()
         Task { [runtime] in await runtime.pause() }
     }
 
@@ -175,7 +199,9 @@ final class DNSWiFiRulesCoordinator {
 
         epoch &+= 1
         passiveRead?.cancel()
-        authorizationDeclined = false
+        authorizationCancelled = false
+        failedAuthorizationGeneration = nil
+        authorizationFailure = nil
         pendingEvent = false
         runtime.requestStop()
         await runtime.pause()
@@ -188,6 +214,7 @@ final class DNSWiFiRulesCoordinator {
 
         guard rulesActive else {
             wifi.stop()
+            interaction.stop()
             let dns = await Task.detached(priority: .utility) { [readDNS] in readDNS() }
                 .value
             status = DNSWiFiRulesStatus(
@@ -198,6 +225,8 @@ final class DNSWiFiRulesCoordinator {
             return saved
         }
 
+        interaction.start()
+        interaction.confirmUserInteraction()
         wifi.start()
         await evaluate(prepareSession: true)
         if Task.isCancelled || stopped {
@@ -210,6 +239,7 @@ final class DNSWiFiRulesCoordinator {
     }
 
     func requestWiFiAccess() async throws {
+        interaction.confirmUserInteraction()
         let token = epoch
         let permission = await wifi.checkPermission()
         try Task.checkCancellation()
@@ -230,6 +260,17 @@ final class DNSWiFiRulesCoordinator {
                     "请手动打开「系统设置 → 隐私与安全 → 定位服务」。")
             }
         }
+    }
+
+    private func interactionChanged() {
+        guard !stopped, rulesActive else { return }
+        if !interaction.snapshot.canAuthorize {
+            // Stop future mutation checkpoints synchronously. Keep the evaluation
+            // alive to classify any in-flight saved/unknown transaction result.
+            runtime.requestStop()
+            sessionInvalidated = true
+        }
+        requestEvaluation()
     }
 
     private func networkChanged() {
@@ -257,6 +298,7 @@ final class DNSWiFiRulesCoordinator {
                     evaluation = nil
                     evaluationToken = nil
                     changed()
+                    if pendingEvent { requestEvaluation() }
                 }
                 return
             }
@@ -280,6 +322,11 @@ final class DNSWiFiRulesCoordinator {
             return
         }
         let token = epoch
+        if sessionInvalidated {
+            await runtime.pause()
+            guard !stopped, !Task.isCancelled, token == epoch else { return }
+            sessionInvalidated = false
+        }
         if wifi.permission != .authorized {
             let permission = await wifi.checkPermission()
             if permission != .authorized {
@@ -297,6 +344,8 @@ final class DNSWiFiRulesCoordinator {
 
         var didAuthorize = false
         var needsAuthorization = false
+        var authorizationContext: DNSWiFiRuleContext?
+        var authorizationPolicy: DNSWiFiRulePolicy?
         // At most one authorization per evaluation. Its continuation starts with
         // new Wi-Fi, service, connection, DNS and policy inputs, not recursion.
         for _ in 0..<2 {
@@ -308,12 +357,25 @@ final class DNSWiFiRulesCoordinator {
             var requestingAuthorization = false
             do {
                 if needsAuthorization {
+                    interaction.refresh()
+                    guard isCurrent(token) else { return }
+                    guard canRequestAuthorization else {
+                        showAuthorizationWait()
+                        changed()
+                        return
+                    }
                     didAuthorize = true
+                    failedAuthorizationGeneration = interaction.snapshot.generation
                     // Release the expired native session, including any staged
                     // preferences. The continuation below reads everything anew.
                     runtime.requestStop()
                     await runtime.pause()
                     guard isCurrent(token) else { return }
+                    guard !sessionInvalidated, interaction.snapshot.canAuthorize else {
+                        showAuthorizationWait()
+                        changed()
+                        return
+                    }
                     status.phase = .needsNetworkAuthorization
                     status.message = Strings.pick(
                         "Waiting for macOS network authorization. DNS will be rechecked afterward.",
@@ -323,7 +385,9 @@ final class DNSWiFiRulesCoordinator {
                     requestingAuthorization = true
                     try await runtime.authorize(expectedRevision: revision)
                     requestingAuthorization = false
-                    guard isCurrent(token) else { return }
+                    guard isCurrent(token), !sessionInvalidated else { return }
+                    failedAuthorizationGeneration = nil
+                    authorizationFailure = nil
                 }
                 let permission = wifi.permission
                 guard permission == .authorized else {
@@ -338,12 +402,6 @@ final class DNSWiFiRulesCoordinator {
                 // Publish a complete new presentation together. Never pair a fresh
                 // SSID with the preceding association's rule or error.
                 status = snapshotStatus(reading, dns: dns)
-                if authorizationDeclined {
-                    status.phase = .needsNetworkAuthorization
-                    status.message = authorizationMessage
-                    changed()
-                    return
-                }
                 guard reading.connected, let ssid = reading.ssid else {
                     let disconnected = reading.connectionKnown && !reading.connected
                     _ = policy.decide(
@@ -380,11 +438,26 @@ final class DNSWiFiRulesCoordinator {
                 case .unchanged: requiresSession = prepareSession
                 default: requiresSession = false
                 }
+                // A matching rule is reported from the real configuration even
+                // after a previous authorization failure. Only mutation/session
+                // preparation is gated, never the read-only rule decision.
+                if requiresSession, !interaction.snapshot.canAuthorize {
+                    showAuthorizationWait()
+                    changed()
+                    return
+                }
                 if requiresSession, await !runtime.hasAuthorizedSession() {
                     guard isCurrent(token) else { return }
                     guard !didAuthorize else {
                         throw DNSChangeError(code: .permissionDenied, message: authorizationMessage)
                     }
+                    guard canRequestAuthorization else {
+                        showAuthorizationWait()
+                        changed()
+                        return
+                    }
+                    authorizationContext = before
+                    authorizationPolicy = candidatePolicy
                     needsAuthorization = true
                     // Discard every tentative value above. No failed-write record,
                     // stale rule or pre-authorization target reaches apply().
@@ -410,6 +483,11 @@ final class DNSWiFiRulesCoordinator {
                     status = activeStatus(
                         ssid: ssid, match: match, servers: dns.servers,
                         changed: false)
+                    if authorizationCancelled {
+                        status.message = Strings.pick(
+                            "The current DNS matches the rule. Authorization was cancelled; use Save & Apply before future changes.",
+                            "当前 DNS 已符合规则；授权已取消，后续修改需点「保存并应用」。")
+                    }
                 case .apply(let match):
                     status = DNSWiFiRulesStatus(
                         phase: .applying, ssid: ssid,
@@ -454,6 +532,26 @@ final class DNSWiFiRulesCoordinator {
                 changed()
             } catch {
                 guard isCurrent(token) else { return }
+                let change = error as? DNSChangeError
+                let unchanged = change?.persistence == .unchanged || change == nil
+                if sessionInvalidated, requestingAuthorization, unchanged,
+                    change?.code != .authorizationCancelled
+                {
+                    // No transaction has begun. Discard a late grant/system
+                    // denial, but never discard an explicit user cancellation.
+                    return
+                }
+                if sessionInvalidated, enteredTransaction, !writeReturned,
+                    let change = error as? DNSChangeError,
+                    change.code == .conflict, change.persistence == .unchanged
+                {
+                    // The native latch/transaction confirmed no persistence.
+                    // Never take this recovery path for saved/unknown results.
+                    policy = previousPolicy
+                    showAuthorizationWait()
+                    changed()
+                    return
+                }
                 if enteredTransaction, !writeReturned, !didAuthorize,
                     let change = error as? DNSChangeError,
                     change.code == .permissionDenied, change.persistence == .unchanged
@@ -461,7 +559,9 @@ final class DNSWiFiRulesCoordinator {
                     // A retained object is not proof of valid credentials. Only
                     // a confirmed no-write denial may reopen authorization, once.
                     // Do not spend the policy budget or retain this stale target.
+                    authorizationPolicy = policy
                     policy = previousPolicy
+                    authorizationContext = context
                     needsAuthorization = true
                     continue
                 }
@@ -470,23 +570,20 @@ final class DNSWiFiRulesCoordinator {
                         $0.persistence == .unchanged
                             && ($0.code == .permissionDenied || $0.code == .authorizationCancelled)
                     } == true
-                if requestingAuthorization || (!writeReturned && authorizationRejected) {
-                    authorizationDeclined = true
+                if (requestingAuthorization && unchanged) || (!writeReturned && authorizationRejected) {
+                    authorizationCancelled = (error as? DNSChangeError)?.code == .authorizationCancelled
+                    failedAuthorizationGeneration = interaction.snapshot.generation
+                    authorizationFailure =
+                        authorizationRejected
+                        ? authorizationMessage
+                        : errorMessage(error) + "\n"
+                            + Strings.pick(
+                                "Use Save & Apply to try authorization again.",
+                                "请点“保存并应用”重新授权。")
                     runtime.requestStop()
                     await runtime.pause()
                     guard isCurrent(token) else { return }
-                    status = DNSWiFiRulesStatus(
-                        phase: .needsNetworkAuthorization,
-                        ssid: status.ssid,
-                        matchedSSID: status.matchedSSID,
-                        usesDefault: status.usesDefault,
-                        servers: status.servers,
-                        message: authorizationRejected
-                            ? authorizationMessage
-                            : errorMessage(error) + "\n"
-                                + Strings.pick(
-                                    "Use Save & Apply to try authorization again.",
-                                    "请点“保存并应用”重新授权。"))
+                    showAuthorizationWait()
                 } else if !enteredTransaction,
                     let change = error as? DNSChangeError,
                     change.code == .noPhysicalService
@@ -495,7 +592,14 @@ final class DNSWiFiRulesCoordinator {
                     // service/IP/link notifications will request another fresh read.
                     status.phase = .waiting
                 } else {
-                    if let context { policy.recordFailure(context: context) }
+                    if requestingAuthorization, let authorizationPolicy {
+                        // Retain the old association only as a stop marker for an
+                        // impossible/unsafe backend result, never as a write target.
+                        policy = authorizationPolicy
+                    }
+                    if let failedContext = context ?? authorizationContext {
+                        policy.recordFailure(context: failedContext)
+                    }
                     status = DNSWiFiRulesStatus(
                         phase: .blocked, ssid: status.ssid,
                         matchedSSID: status.matchedSSID,
@@ -511,6 +615,28 @@ final class DNSWiFiRulesCoordinator {
 
     private func isCurrent(_ token: UInt64) -> Bool {
         !stopped && !Task.isCancelled && token == epoch && rulesActive && wifi.permission == .authorized
+    }
+
+    private var canRequestAuthorization: Bool {
+        interaction.snapshot.canAuthorize && !authorizationCancelled
+            && failedAuthorizationGeneration != interaction.snapshot.generation
+    }
+
+    private func showAuthorizationWait() {
+        if authorizationCancelled {
+            status.phase = .authorizationCancelled
+            status.message = Strings.pick(
+                "Authorization cancelled. Use Save & Apply when you want to resume.",
+                "已取消本次授权，点「保存并应用」可继续。")
+        } else if !interaction.snapshot.canAuthorize || authorizationFailure == nil {
+            status.phase = .waitingForAuthorizationInteraction
+            status.message = Strings.pick(
+                "DNS will be checked again when the Mac is ready for authorization. Use Save & Apply to retry.",
+                "等待唤醒或解锁后重新检查 DNS；也可点「保存并应用」重试。")
+        } else {
+            status.phase = .needsNetworkAuthorization
+            status.message = authorizationFailure ?? authorizationMessage
+        }
     }
 
     private var authorizationMessage: String {

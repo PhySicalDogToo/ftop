@@ -13,6 +13,8 @@ public final class SystemSampler: @unchecked Sendable {
     private let network = NetworkProvider()
     private let processes = ProcessProvider()
     private let processNetwork = ProcessNetworkProvider()
+    private let processGPU = ProcessGPUProvider()
+    private var processGPUWanted = false
     private lazy var processNetworkDemand = ProcessNetworkCollectionController(
         clock: { ProcessInfo.processInfo.systemUptime },
         schedule: { [queue] delay, callback in
@@ -38,9 +40,11 @@ public final class SystemSampler: @unchecked Sendable {
     public init() {}
 
     /// Takes one snapshot on the calling thread. Used by the CLI.
-    public func sampleNow(includeProcessNetwork: Bool = false) -> Snapshot {
+    public func sampleNow(includeProcessNetwork: Bool = false, includeProcessGPU: Bool = false) -> Snapshot {
         queue.sync {
             processNetworkDemand.updateImmediately(wanted: includeProcessNetwork)
+            processGPUWanted = includeProcessGPU
+            if !includeProcessGPU { processGPU.stop() }
             return collect()
         }
     }
@@ -52,7 +56,10 @@ public final class SystemSampler: @unchecked Sendable {
 
     /// Starts or restarts periodic sampling. `handler` runs on the sampler's queue.
     /// `usageOnly` leaves out the processor's frequencies and temperature, for when only the menu bar item shows.
-    public func start(interval: Double, modules: [ModuleID], usageOnly: Bool = false, processNetwork: Bool = false, handler: @escaping @Sendable (Snapshot) -> Void) {
+    public func start(
+        interval: Double, modules: [ModuleID], usageOnly: Bool = false, processNetwork: Bool = false, processGPU: Bool = false,
+        handler: @escaping @Sendable (Snapshot) -> Void
+    ) {
         queue.async {
             self.timer?.cancel()
             // A start immediately schedules a fresh tick. Reconciliation may
@@ -61,6 +68,8 @@ public final class SystemSampler: @unchecked Sendable {
             self.sampleHandler = nil
             self.modules = Set(modules)
             self.usageOnly = usageOnly
+            self.processGPUWanted = processGPU && self.modules.contains(.processes) && !usageOnly
+            if !self.processGPUWanted { self.processGPU.stop() }
             self.processNetworkDemand.update(wanted: processNetwork, eligible: self.modules.contains(.processes) && !usageOnly)
             self.sampleHandler = handler
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
@@ -80,6 +89,8 @@ public final class SystemSampler: @unchecked Sendable {
             self.timer = nil
             self.sampleHandler = nil
             self.processNetworkDemand.stopImmediately()
+            self.processGPUWanted = false
+            self.processGPU.stop()
         }
     }
 
@@ -90,7 +101,8 @@ public final class SystemSampler: @unchecked Sendable {
         // window also steadies the per-process CPU figures.
         if modules.contains(.processes), tick % 2 == 0 || lastProcesses.value == nil { lastProcesses = processes.sample(now: now) }
         tick += 1
-        let currentProcesses = processNetworkDemand.isCollecting ? processNetwork.sample(base: lastProcesses) : lastProcesses
+        let trafficProcesses = processNetworkDemand.isCollecting ? processNetwork.sample(base: lastProcesses) : lastProcesses
+        let currentProcesses = processGPUWanted ? processGPU.sample(base: trafficProcesses, now: now) : trafficProcesses
         return Snapshot(
             time: Date(),
             cpu: modules.contains(.cpu) ? cpu.sample(detail: !usageOnly) : .unavailable(off),

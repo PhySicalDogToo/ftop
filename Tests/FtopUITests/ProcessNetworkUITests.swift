@@ -21,13 +21,15 @@ enum ProcessNetworkFixture {
         let upload = ProcessSample(
             pid: 4, name: "Uploader", cpuPercent: 5, memoryBytes: 1 << 28,
             network: .init(downloadBytesPerSecond: 0, uploadBytesPerSecond: 8_900_000))
+        let gpu = ProcessSample(pid: 5, name: "GPU app", cpuPercent: 0, memoryBytes: 0, usageAvailable: false, gpuPercent: 37.5)
         snapshot.processes = .value(
             ProcessList(
                 top: [cpu, memory], byMemory: [memory, cpu], coversAllUsers: false,
                 byDownload: [download, upload], byUpload: [upload, download],
                 networkStatus: status ?? (unavailable ? .unavailable("Process traffic reader unavailable") : .available),
                 networkNote:
-                    "TCP/UDP socket activity, including local and proxy connections. TUN may appear under both app and proxy; totals are not physical-interface throughput. Other userland providers may be unavailable. Only sampled connections are counted; first observations or very short-lived connections may be missed."
+                    "TCP/UDP socket activity, including local and proxy connections. TUN may appear under both app and proxy; totals are not physical-interface throughput. Other userland providers may be unavailable. Only sampled connections are counted; first observations or very short-lived connections may be missed.",
+                byGPU: [gpu], gpuStatus: .available
             ))
         return snapshot
     }
@@ -54,6 +56,7 @@ enum ProcessNetworkFixture {
                 switch sort {
                 case .cpu: "Processor app"
                 case .memory: "Memory app"
+                case .gpu: "GPU app"
                 case .download: "Downloader"
                 case .upload: "Uploader"
                 }
@@ -247,7 +250,7 @@ enum ProcessNetworkFixture {
             face.onChange = { config, key, value in selected.append((config.processSort, key, value)) }
             for (index, sort) in ProcessSort.allCases.enumerated() {
                 let menu = face.makeProcessSortMenu()
-                #expect(menu.items.count == 4)
+                #expect(menu.items.count == ProcessSort.allCases.count)
                 let item = menu.items[index]
                 #expect(item.title == ControlPanel.name(of: sort))
                 #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))

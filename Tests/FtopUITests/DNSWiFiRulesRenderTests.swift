@@ -11,6 +11,47 @@ private let dnsRulesRenderDirectory =
 @Suite struct DNSWiFiRulesRenderTests {
     init() { _ = NSApplication.shared }
 
+    @Test func deferredAndCancelledAuthorizationRemainActionable() {
+        let previous = Strings.language
+        defer { Strings.language = previous }
+        for language in [Language.en, .zh] {
+            Strings.language = language
+            for phase in [
+                DNSWiFiRulesStatus.Phase.waitingForAuthorizationInteraction,
+                .authorizationCancelled,
+            ] {
+                let panel = fixture(phase)
+                #expect(!panel.isBusy)
+                #expect(panel.content.save.isEnabled)
+                #expect(panel.content.close.isEnabled)
+                #expect(!panel.content.statusMessage.stringValue.isEmpty)
+                #expect(
+                    panel.content.phase.stringValue
+                        == (phase == .waitingForAuthorizationInteraction
+                            ? Strings.pick("Waiting to authorize", "等待授权时机")
+                            : Strings.pick("Authorization cancelled", "已取消授权")))
+                #expect(
+                    DNSWiFiRulesContent.phaseColor(phase).isEqual(
+                        phase == .waitingForAuthorizationInteraction
+                            ? PanelStyle.secondaryColor : PanelStyle.warningColor))
+            }
+        }
+    }
+
+    @Test func failedAuthorizationCanRetryAndInFlightAuthorizationKeepsItsGuard() {
+        let panel = fixture(.needsNetworkAuthorization)
+        #expect(!panel.isBusy)
+        #expect(panel.content.save.isEnabled)
+        #expect(panel.content.close.isEnabled)
+        panel.refresh(
+            configuration: panel.configuration, status: panel.status,
+            palette: .sea, busy: true)
+        #expect(panel.isBusy)
+        #expect(!panel.content.save.isEnabled)
+        #expect(!panel.content.close.isEnabled)
+        #expect(!panel.dismiss())
+    }
+
     @Test func everyStateFitsWideAndCompactSurfaces() throws {
         let previous = Strings.language
         defer { Strings.language = previous }
@@ -58,7 +99,10 @@ private let dnsRulesRenderDirectory =
                         row.syncTextGeometry()
                     }
                     #expect(!panel.isShown)
-                    if phase == .waiting || phase == .blocked || phase == .needsNetworkAuthorization || phase == .locationServicesDisabled {
+                    if phase == .waiting || phase == .blocked || phase == .needsNetworkAuthorization
+                        || phase == .locationServicesDisabled || phase == .waitingForAuthorizationInteraction
+                        || phase == .authorizationCancelled
+                    {
                         let label = content.statusMessage
                         let measured = (label.stringValue as NSString).boundingRect(
                             with: NSSize(width: label.bounds.width, height: .greatestFiniteMagnitude),
@@ -93,6 +137,10 @@ private let dnsRulesRenderDirectory =
                     (.needsWiFiAccess, PanelStyle.dnsRulesCompactWidth),
                     (.locationServicesDisabled, PanelStyle.dnsRulesCompactWidth),
                     (.locationServicesDisabled, PanelStyle.dnsRulesWidth),
+                    (.waitingForAuthorizationInteraction, PanelStyle.dnsRulesCompactWidth),
+                    (.waitingForAuthorizationInteraction, PanelStyle.dnsRulesWidth),
+                    (.authorizationCancelled, PanelStyle.dnsRulesCompactWidth),
+                    (.authorizationCancelled, PanelStyle.dnsRulesWidth),
                     (
                         .needsNetworkAuthorization,
                         PanelStyle.dnsRulesCompactWidth
@@ -154,10 +202,18 @@ private let dnsRulesRenderDirectory =
             message = Strings.pick(
                 "Use Wi-Fi Access to turn on Location Services, then allow Ftop to read the Wi-Fi name.",
                 "点「Wi-Fi 权限…」打开定位服务，开启总开关，再允许 Ftop 读取 Wi-Fi 名称。")
+        case .waitingForAuthorizationInteraction:
+            message = Strings.pick(
+                "DNS will be checked again when the Mac is ready for authorization.",
+                "等待唤醒或解锁后重新检查 DNS；也可点「保存并应用」重试。")
+        case .authorizationCancelled:
+            message = Strings.pick(
+                "Authorization cancelled. Use Save & Apply when you want to resume.",
+                "已取消本次授权，点「保存并应用」可继续。")
         case .needsNetworkAuthorization:
             message = Strings.pick(
-                "Waiting for macOS network authorization. DNS will be rechecked afterward.",
-                "等待 macOS 网络授权，完成后会重新检查当前网络与 DNS。")
+                "Network authorization failed. Use Save & Apply to retry.",
+                "未获得网络授权；点「保存并应用」可重试。")
         case .blocked:
             message = Strings.pick(
                 "DNS changed over 5 times in 60 s. Keeping external DNS until reconnect or Save & Apply.",
@@ -180,7 +236,7 @@ private let dnsRulesRenderDirectory =
                 servers: phase == .off
                     ? [] : ["1.1.1.1", "2001:db8::53"],
                 message: message),
-            palette: .sea, busy: phase == .applying || phase == .needsNetworkAuthorization)
+            palette: .sea, busy: phase == .applying)
         return panel
     }
 
@@ -210,7 +266,8 @@ private let dnsRulesRenderDirectory =
 
 extension DNSWiFiRulesStatus.Phase {
     fileprivate static let allReferenceCases: [Self] = [
-        .off, .waiting, .needsWiFiAccess, .locationServicesDisabled, .needsNetworkAuthorization,
+        .off, .waiting, .needsWiFiAccess, .locationServicesDisabled,
+        .waitingForAuthorizationInteraction, .authorizationCancelled, .needsNetworkAuthorization,
         .applying, .active, .blocked,
     ]
 }

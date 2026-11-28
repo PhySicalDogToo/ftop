@@ -67,6 +67,8 @@ public struct SceneBuilder {
     public var machine: MachineShape
     public var modules: [ModuleID]
     public var style: PanelStyle
+    /// Numeric readings remain visible when the CPU/GPU columns are disabled.
+    public var showsColumns = true
     /// What the process list is ranked by.
     public var processSort: ProcessSort = .cpu
     /// Supplied by the independent DNS configuration monitor, never by hardware sampling.
@@ -82,14 +84,14 @@ public struct SceneBuilder {
     /// `extra` is room beyond the candidate's natural size, in points at scale 1, that
     /// goes to the parts that can grow. It is clamped to `stretchLimit`.
     public func build(_ candidate: LayoutCandidate, extraWidth: Double = 0, extraHeight: Double = 0) -> Scene {
-        let limit = Self.stretchLimit(candidate, modules: modules)
+        let limit = Self.stretchLimit(candidate, modules: modules, showsColumns: showsColumns)
         let extra = CGSize(
             width: style.points(min(max(0, extraWidth), limit.width)), height: style.points(min(max(0, extraHeight), limit.height)))
         var scene: Scene
         switch candidate.tier {
         case .micro: scene = micro()
         case .strip: scene = candidate.strip == .vertical ? verticalStrip(extra: extra) : horizontalStrip(rich: candidate.strip == .rich)
-        case .corner: scene = corner(extra: extra)
+        case .corner: scene = corner(candidate, extra: extra)
         case .detailed, .full, .compact: scene = columns(candidate, extra: extra)
         }
         // Whole points, so the window that hugs the scene has whole-point edges.
@@ -104,16 +106,18 @@ public struct SceneBuilder {
     /// How much wider and taller than its natural size a candidate may be drawn, at
     /// scale 1. Width goes to the core columns and the name column; height to the core
     /// columns, and only where they have a column's full height to themselves.
-    public static func stretchLimit(_ candidate: LayoutCandidate, modules: [ModuleID]) -> Extent {
+    public static func stretchLimit(_ candidate: LayoutCandidate, modules: [ModuleID], showsColumns: Bool = true) -> Extent {
+        let canGrowColumns = showsColumns && modules.contains(.cpu)
         switch candidate.tier {
         case .micro: return Extent(width: 0, height: 0)
-        case .strip: return Extent(width: 0, height: candidate.strip == .vertical && modules.contains(.cpu) ? 150 : 0)
-        case .corner: return Extent(width: 90, height: modules.contains(.cpu) ? 50 : 0)
+        case .strip: return Extent(width: 0, height: candidate.strip == .vertical && canGrowColumns ? 150 : 0)
+        case .corner: return Extent(width: 90, height: canGrowColumns ? 50 : 0)
         case .detailed, .full, .compact:
+            if !showsColumns { return Extent(width: candidate.memoryList && candidate.processCount > 0 ? 140 : 110, height: 0) }
             let visible = stack(candidate, modules: modules)
             let columns = min(candidate.columns, visible.count)
             if candidate.memoryList, candidate.processCount > 0 { return Extent(width: 70 * Double(min(2, visible.count) + 1), height: 0) }
-            if columns <= 1 { return Extent(width: 110, height: visible.contains(.cpu) ? 150 : 0) }
+            if columns <= 1 { return Extent(width: 110, height: canGrowColumns ? 150 : 0) }
             return Extent(width: 70 * Double(columns), height: 0)
         }
     }
@@ -274,6 +278,11 @@ public struct SceneBuilder {
         return figure(.gpu, gpuDial, value, hover: gpuHover, x: x, middle: middle)
     }
 
+    private func machinePowerFigure(x: CGFloat, middle: CGFloat) -> Scene {
+        let value = power.map { Format.watts($0.systemWatts) + "W" } ?? "—"
+        return figure(.machine, .disc(.secondary), value, hover: powerHover, x: x, middle: middle)
+    }
+
     /// Memory as "21.5 / 36G" or "60%".
     private func memoryFigure(full: Bool, x: CGFloat, middle: CGFloat) -> (scene: Scene, width: CGFloat) {
         let value: String
@@ -397,7 +406,7 @@ public struct SceneBuilder {
         var scene = Scene()
         let kinds = machine.layout
         let column = numbers ? style.coreNumberedWidth : style.coreSlimWidth
-        let barsMinimum = CoreBarsGeometry.minimumWidth(groups: kinds, column: column, gap: style.coreGap, groupGap: style.coreGroupGap)
+        let barsMinimum = showsColumns ? CoreBarsGeometry.minimumWidth(groups: kinds, column: column, gap: style.coreGap, groupGap: style.coreGroupGap) : 0
         let tail = max(side, temperatureRoom)
         // No memory row to carry the chip's temperature in the compact layout: it stays by the processor.
         let orphan = compact && temperatureLeavesTitle && !modules.contains(.memory)
@@ -426,6 +435,10 @@ public struct SceneBuilder {
             _ = cpuHeader(&scene, origin: .zero, width: total, tail: tail, gpu: false, place: place)
         }
 
+        guard showsColumns else {
+            scene.size = CGSize(width: total, height: header)
+            return scene
+        }
         let barsTop = header + style.innerGap
         let usageBaseline = style.points(5) + cap(style.coreNumber)
         let frequencyBaseline = usageBaseline + style.points(4) + cap(style.tiny)
@@ -651,29 +664,40 @@ public struct SceneBuilder {
         return scene
     }
 
+    private func processMinimumWidth(roomy: Bool) -> CGFloat {
+        let nameWidth = roomy ? style.processNameWideWidth : style.processNameWidth
+        let row = style.badge + style.badgeLeadGap + nameWidth + style.rowGap + style.processFigureRoom
+        return max(row, style.processControlsWidth)
+    }
+
+    /// The same compact sort buttons head every list. Their geometry is independent
+    /// of current readings, row count, and whether the reader has data yet.
+    private func processSortControls() -> Scene {
+        var scene = Scene()
+        scene.size = CGSize(width: style.processControlsWidth, height: style.processControlsHeight)
+        for (index, option) in ProcessSort.allCases.enumerated() {
+            let rect = CGRect(x: CGFloat(index) * (style.badge + style.badgeGap), y: 0, width: style.badge, height: style.badge)
+            let paint = ProcessPresentation.paint(option)
+            scene.shapes.append(ShapeItem(rect: rect, paint: paint, kind: .toggle(glyph: ProcessPresentation.glyph(option), on: option == processSort, paint: paint)))
+            scene.hovers.append(HoverRegion(rect: rect.insetBy(dx: -style.badgeGap / 2, dy: 0), text: ProcessPresentation.sortHint(option)))
+            scene.clicks.append(ClickRegion(rect: rect.insetBy(dx: -style.badgeGap / 2, dy: -style.processUnitGap), action: .sort(option)))
+        }
+        return scene
+    }
+
     /// One ranking, continued in a second column in the large form. All four sorts
     /// reserve the same figure width and keep their selection in smaller forms.
     private func processModule(width fixed: CGFloat?, count: Int, roomy: Bool, wide: Bool) -> Scene {
-        let nameWidth = roomy ? style.processNameWideWidth : style.processNameWidth
-        let single = style.badge + style.badgeLeadGap + nameWidth + style.rowGap + style.processFigureRoom
+        let single = processMinimumWidth(roomy: roomy)
         let total = fixed ?? (wide ? single * 2 + style.columnGap : single)
         let columnWidth = wide ? (total - style.columnGap) / 2 : total
         let pitch = style.badge + style.processRowGap
-        let header = wide ? style.badge + style.innerGap : 0
+        let header = style.processControlsHeight
         let rowsHeight = style.badge + CGFloat(max(0, count - 1)) * pitch
         var scene = Scene()
         scene.size = CGSize(width: total, height: header + rowsHeight)
         let sort = processSort
-        if wide {
-            for (index, option) in ProcessSort.allCases.enumerated() {
-                let rect = CGRect(x: CGFloat(index) * (style.badge + style.badgeGap), y: 0, width: style.badge, height: style.badge)
-                let paint = ProcessPresentation.paint(option)
-                scene.shapes.append(ShapeItem(rect: rect, paint: paint, kind: .toggle(glyph: ProcessPresentation.glyph(option), on: option == sort, paint: paint)))
-                let hover = Strings.pick("Rank processes by ", "进程排序：") + ProcessPresentation.name(option)
-                scene.hovers.append(HoverRegion(rect: rect.insetBy(dx: -style.badgeGap / 2, dy: 0), text: hover))
-                scene.clicks.append(ClickRegion(rect: rect.insetBy(dx: -style.badgeGap / 2, dy: -style.processUnitGap), action: .sort(option)))
-            }
-        }
+        scene.append(processSortControls(), at: .zero)
         let list = snapshot?.processes.value
         let selected = list?.entries(sortedBy: sort) ?? []
         guard let list, !selected.isEmpty else {
@@ -695,6 +719,7 @@ public struct SceneBuilder {
         let cpuEntries = indexed(list.top)
         let memoryEntries = indexed(list.byMemory)
         let networkEntries = indexed(list.byDownload + list.byUpload)
+        let gpuEntries = indexed(list.byGPU)
         var rows: [ProcessRow] = []
         for entry in selected.prefix(count * (wide ? 2 : 1)) {
             // A bare PID can identify a different process in the helper's older sample.
@@ -703,6 +728,12 @@ public struct SceneBuilder {
             let cpuEntry = canJoinUsage ? (cpuEntries[entry.id] ?? entry) : entry
             let memoryEntry = canJoinUsage ? (memoryEntries[entry.id] ?? entry) : entry
             let networkEntry = entry.network != nil ? entry : (networkEntries[entry.id] ?? entry)
+            // Only a stable app bundle may bridge separate GPU/usage snapshots.
+            // A reused bare PID is not proof that the two readings have one owner.
+            let gpuEntry = entry.gpuPercent != nil ? entry : (entry.appPath != nil ? (gpuEntries[entry.id] ?? entry) : entry)
+            let gpuValue = list.gpuStatus.isAvailable ? gpuEntry.gpuPercent : nil
+            let gpuFigure = ProcessPresentation.gpuFigure(gpuValue)
+            let showsProcessGPU = sort == .gpu || gpuValue.map { $0.isFinite && $0 >= 0 } == true
             let percent = ProcessPresentation.figure(cpuEntry, sortedBy: .cpu, cores: coreCount)
             let held = ProcessPresentation.figure(memoryEntry, sortedBy: .memory, cores: coreCount)
             let down = list.networkStatus.isAvailable ? ProcessPresentation.figure(networkEntry, sortedBy: .download, cores: coreCount) : .unavailable
@@ -712,7 +743,7 @@ public struct SceneBuilder {
                 let figure = ProcessPresentation.figure(member, sortedBy: sort, cores: coreCount)
                 return .init(name: member.name, value: figure.number, unit: figure.unit)
             }
-            let card = ProcessCard(
+            var card = ProcessCard(
                 name: entry.name, appPath: entry.appPath, cpu: percent.number, cpuShare: cpuEntry.usageAvailable ? cpuEntry.cpuPercent / cpuInUse : 0,
                 memory: held.number, memoryUnit: held.unit, memoryShare: memoryEntry.usageAvailable ? Double(memoryEntry.memoryBytes) / memoryInUse : 0,
                 members: Array(members), download: down.number, downloadUnit: down.unit, upload: up.number, uploadUnit: up.unit,
@@ -721,6 +752,8 @@ public struct SceneBuilder {
                     ProcessPresentation.localizedReason(list.networkStatus.reason), ProcessPresentation.localizedNote(list.networkNote),
                 ]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+            card.gpu = showsProcessGPU ? gpuFigure.number : nil
+            card.gpuNote = showsProcessGPU ? ProcessPresentation.gpuScope : nil
             rows.append(
                 ProcessRow(
                     key: entry.id, name: entry.name, appPath: entry.appPath, value: figure.number, unit: figure.unit,
@@ -771,7 +804,11 @@ public struct SceneBuilder {
         // The wide process list is a column group of its own, twice a list's width,
         // and everything else stacks in the first column.
         var groups: [[ModuleID]]
-        if memoryList, visible.count > 1 {
+        if !showsColumns {
+            // No tall column area remains to balance a neighboring list. Stack
+            // statistics above the ranking (which can still have two columns).
+            groups = [visible]
+        } else if memoryList, visible.count > 1 {
             groups = [visible.filter { $0 != .processes }, [.processes]]
         } else {
             groups = split(visible, into: min(candidate.columns, visible.count))
@@ -796,7 +833,7 @@ public struct SceneBuilder {
                 || ([ModuleID.network, .gpu].contains(group[position]) && group[position + 1] == .dns) ? style.innerGap : style.moduleGap
         }
 
-        let share = extra.width / CGFloat(groups.count + (memoryList ? 1 : 0))
+        let share = extra.width / CGFloat(groups.count + (memoryList && showsColumns ? 1 : 0))
         let widths = groups.map { group in
             // The wide list holds two columns, so it takes two shares.
             (group.map { module($0, candidate: candidate, width: nil, roomy: roomy, alone: group.count == 1).size.width }.max() ?? 0)
@@ -807,7 +844,7 @@ public struct SceneBuilder {
         for (index, group) in groups.enumerated() {
             var built = group.map { module($0, candidate: candidate, width: widths[index], roomy: roomy, alone: group.count == 1) }
             // In a single column the core columns take the extra height.
-            if !roomy, extra.height > 0, let position = group.firstIndex(of: .cpu) {
+            if showsColumns, !roomy, extra.height > 0, let position = group.firstIndex(of: .cpu) {
                 let taller = built[position].size.height + extra.height
                 built[position] = module(.cpu, candidate: candidate, width: widths[index], height: taller, roomy: roomy, alone: group.count == 1)
             }
@@ -821,7 +858,7 @@ public struct SceneBuilder {
         for (index, group) in groups.enumerated() {
             var blocks = natural[index]
             // The core columns take whatever height their column has left, so every column ends level.
-            if roomy, let position = group.firstIndex(of: .cpu), heights[index] < tallest || group.count == 1 {
+            if showsColumns, roomy, let position = group.firstIndex(of: .cpu), heights[index] < tallest || group.count == 1 {
                 let taller = blocks[position].size.height + tallest - heights[index]
                 blocks[position] = module(.cpu, candidate: candidate, width: widths[index], height: taller, roomy: roomy, alone: group.count == 1)
             }
@@ -842,19 +879,44 @@ public struct SceneBuilder {
 
     // MARK: Corner
 
+    /// A tall narrow panel keeps the corner's statistics and continues with a
+    /// single ranking. Its width comes from fixed geometry, never live names or
+    /// readings; the same process rows retain their hover, card and sort behavior.
+    private func corner(_ candidate: LayoutCandidate, extra: CGSize) -> Scene {
+        guard candidate.processCount > 0, modules.contains(.processes) else {
+            return corner(extra: extra)
+        }
+        var scene = corner(extra: extra)
+        let minimum = processMinimumWidth(roomy: false) + style.cornerPaddingX * 2
+        // Statistics and rows share their two outer edges even when the ranking
+        // needs slightly more room than a small machine's core columns. Normally
+        // the corner is already wide enough, so render its live content just once.
+        let widthGrowth = max(0, minimum + extra.width - scene.size.width)
+        if widthGrowth > 0 {
+            scene = corner(extra: CGSize(width: widthGrowth + extra.width, height: extra.height))
+        }
+        let rows = processModule(
+            width: scene.size.width - style.cornerPaddingX * 2,
+            count: candidate.processCount, roomy: false, wide: false)
+        let y = scene.size.height - style.cornerPaddingY + style.moduleGap
+        scene.append(rows, at: CGPoint(x: style.cornerPaddingX, y: y))
+        scene.size.height = y + rows.size.height + style.cornerPaddingY
+        return scene
+    }
+
     /// The corner with the GPU's column: the large panel's two lines in small. The left
     /// edge carries the processor, the core columns, the memory bar and one figure a row;
     /// the GPU's block, as wide as a figure, carries the GPU, its column, the swap capsule
     /// and the other figure of each row.
     private func cornerPairs(extra: CGSize) -> Scene {
         var scene = Scene()
-        let padX = style.points(13)
-        let padY = style.points(11)
+        let padX = style.cornerPaddingX
+        let padY = style.cornerPaddingY
         let gap = style.innerGap
         let barsMinimum = CoreBarsGeometry.minimumWidth(
             groups: machine.layout, column: style.coreSlimWidth, gap: style.coreGap, groupGap: style.coreGroupGap)
         let cell = max(titleFigureRoom, temperatureRoom, shortRateWidth, figureWidth("888.8W"))
-        let coresWidth = max(barsMinimum, cell) + extra.width
+        let coresWidth = max(showsColumns ? barsMinimum : 0, cell) + extra.width
         let side = padX + coresWidth + style.gpuColumnGap
         let total = coresWidth + style.gpuColumnGap + cell
         var y = padY
@@ -865,10 +927,12 @@ public struct SceneBuilder {
         let value = gpu.map { Format.percent($0.usage) } ?? "—"
         scene.append(figure(.gpu, gpuDial, value, unit: "%", font: style.emphasis, hover: gpuHover, x: side, middle: middle), at: .zero)
         y += style.badge + gap
-        let height = style.points(34) + extra.height
-        scene.append(bars(in: CGRect(x: padX, y: y, width: coresWidth, height: height), mini: false), at: .zero)
-        scene.append(gpuBar(in: CGRect(x: side, y: y, width: cell, height: height), frequency: true), at: .zero)
-        y += height + gap
+        if showsColumns {
+            let height = style.points(34) + extra.height
+            scene.append(bars(in: CGRect(x: padX, y: y, width: coresWidth, height: height), mini: false), at: .zero)
+            scene.append(gpuBar(in: CGRect(x: side, y: y, width: cell, height: height), frequency: true), at: .zero)
+            y += height + gap
+        }
 
         if modules.contains(.memory) {
             let rect = CGRect(x: padX, y: y, width: coresWidth + style.gpuColumnGap - style.rowGap, height: style.points(5))
@@ -919,8 +983,8 @@ public struct SceneBuilder {
     private func corner(extra: CGSize) -> Scene {
         if gpuColumn { return cornerPairs(extra: extra) }
         var scene = Scene()
-        let padX = style.points(13)
-        let padY = style.points(11)
+        let padX = style.cornerPaddingX
+        let padY = style.cornerPaddingY
         let gap = style.innerGap
         let barsMinimum = CoreBarsGeometry.minimumWidth(
             groups: machine.layout, column: style.coreSlimWidth, gap: style.coreGap, groupGap: style.coreGroupGap)
@@ -930,16 +994,18 @@ public struct SceneBuilder {
         let bottom = (modules.contains(.network) ? 2 : 0) + (showsPower ? 1 : 0)
         let count = max(top, bottom, 2)
         let cell = max(figureWidth("100", unit: "%", font: style.emphasis), temperatureRoom, shortRateWidth, figureWidth("888.8W"))
-        let total = max(barsMinimum, cell * CGFloat(count) + style.points(10) * CGFloat(count - 1)) + extra.width
+        let total = max(showsColumns ? barsMinimum : 0, cell * CGFloat(count) + style.points(10) * CGFloat(count - 1)) + extra.width
         func column(_ index: Int) -> CGFloat { CGFloat(index) * (total - cell) / CGFloat(count - 1) }
         var y = padY
 
         if modules.contains(.cpu) {
             let header = cpuHeader(&scene, origin: CGPoint(x: padX, y: y), width: total, tail: cell, gpu: showsGPU, place: .last, columns: true)
             y += header + gap
-            let rect = CGRect(x: padX, y: y, width: total, height: style.points(34) + extra.height)
-            scene.append(bars(in: rect, mini: false), at: .zero)
-            y = rect.maxY + gap
+            if showsColumns {
+                let rect = CGRect(x: padX, y: y, width: total, height: style.points(34) + extra.height)
+                scene.append(bars(in: rect, mini: false), at: .zero)
+                y = rect.maxY + gap
+            }
         }
         if modules.contains(.memory) {
             let rect = CGRect(x: padX, y: y, width: total, height: style.points(5))
@@ -991,18 +1057,22 @@ public struct SceneBuilder {
         var x = padX
 
         if modules.contains(.cpu) {
-            let rect = CGRect(x: x, y: middle - barsHeight / 2, width: miniBarsWidth, height: barsHeight)
-            scene.append(bars(in: rect, mini: true), at: .zero)
-            x = rect.maxX + gap
+            if showsColumns {
+                let rect = CGRect(x: x, y: middle - barsHeight / 2, width: miniBarsWidth, height: barsHeight)
+                scene.append(bars(in: rect, mini: true), at: .zero)
+                x = rect.maxX + gap
+            }
             scene.append(cpuFigure(x: x, middle: middle), at: .zero)
             x += figureWidth("100%") + gap
         }
         // The plain strip has no room for the GPU; it is the first figure to go.
         // Where it is shown it reads as the processor does: its column, then its figure.
         if rich, showsGPU {
-            let rect = CGRect(x: x, y: middle - barsHeight / 2, width: style.miniGPUWidth, height: barsHeight)
-            scene.append(gpuBar(in: rect, frequency: false), at: .zero)
-            x = rect.maxX + gap
+            if showsColumns {
+                let rect = CGRect(x: x, y: middle - barsHeight / 2, width: style.miniGPUWidth, height: barsHeight)
+                scene.append(gpuBar(in: rect, frequency: false), at: .zero)
+                x = rect.maxX + gap
+            }
             scene.append(gpuFigure(x: x, middle: middle), at: .zero)
             x += figureWidth("100%") + gap
         }
@@ -1010,6 +1080,10 @@ public struct SceneBuilder {
         if rich, modules.contains(.cpu) {
             scene.append(temperatureFigure(x: x, middle: middle), at: .zero)
             x += figureWidth("100°") + gap
+        }
+        if showsPower {
+            scene.append(machinePowerFigure(x: x, middle: middle), at: .zero)
+            x += figureWidth("888.8W") + gap
         }
         if modules.contains(.memory) {
             let block = memoryFigure(full: rich, x: x, middle: middle)
@@ -1031,7 +1105,11 @@ public struct SceneBuilder {
             let nameRoom = style.processStripNameWidth
             let baseline = middle + cap(style.body) / 2
             let badge = CGRect(x: x, y: middle - style.badge / 2, width: style.badge, height: style.badge)
-            scene.shapes.append(ShapeItem(rect: badge, paint: .secondary, kind: .badge(glyph: ProcessPresentation.glyph(processSort), tint: .secondary)))
+            let sortPaint = ProcessPresentation.paint(processSort)
+            scene.shapes.append(ShapeItem(rect: badge, paint: sortPaint, kind: .badge(glyph: ProcessPresentation.glyph(processSort), tint: sortPaint)))
+            let choices = ProcessSort.allCases
+            let next = choices[(choices.firstIndex(of: processSort)! + 1) % choices.count]
+            scene.clicks.append(ClickRegion(rect: badge.insetBy(dx: -style.badgeGap / 2, dy: 0), action: .sort(next)))
             let nameX = badge.maxX + style.badgeLeadGap
             let list = snapshot?.processes.value
             let top = list?.entries(sortedBy: processSort).first
@@ -1047,7 +1125,7 @@ public struct SceneBuilder {
                 if processSort.isNetwork { detail += "\n" + ProcessPresentation.name(processSort) + " " + figure.text }
                 if let overflow = ProcessPresentation.overflowNote(top.network) { detail += "\n" + overflow }
                 if let note = ProcessPresentation.localizedNote(list?.networkNote), !note.isEmpty { detail += "\n" + note }
-                scene.hovers.append(HoverRegion(rect: CGRect(x: x, y: padY, width: numberX + style.processFigureRoom - x, height: style.badge), text: detail))
+                scene.hovers.append(HoverRegion(rect: CGRect(x: nameX, y: padY, width: numberX + style.processFigureRoom - nameX, height: style.badge), text: detail))
             } else {
                 let placeholder = ProcessPresentation.placeholder(list, sortedBy: processSort)
                 scene.texts.append(
@@ -1055,8 +1133,12 @@ public struct SceneBuilder {
                         Typesetter.truncated(placeholder, style.body, to: nameRoom + style.processUnitGap + style.processFigureRoom), style.body, .secondary,
                         x: nameX, baseline: baseline))
                 let reason = snapshot?.processes.reason ?? ProcessPresentation.emptyReason(list, sortedBy: processSort)
-                scene.hovers.append(HoverRegion(rect: CGRect(x: x, y: padY, width: numberX + style.processFigureRoom - x, height: style.badge), text: reason))
+                scene.hovers.append(HoverRegion(rect: CGRect(x: nameX, y: padY, width: numberX + style.processFigureRoom - nameX, height: style.badge), text: reason))
             }
+            let sortHint =
+                ProcessPresentation.sortHint(processSort) + "\n"
+                + Strings.pick("Click to switch to ", "点击切换为：") + ProcessPresentation.name(next)
+            scene.hovers.append(HoverRegion(rect: badge.insetBy(dx: -style.badgeGap / 2, dy: 0), text: sortHint))
             x = numberX + style.processFigureRoom + gap
         }
         scene.size = CGSize(width: x - gap + padX, height: style.badge + padY * 2)
@@ -1070,8 +1152,8 @@ public struct SceneBuilder {
         let padY = style.points(10)
         let gap = style.points(8)
         // The GPU's column stands at the right end of the column area, as tall as the cores.
-        let beside = gpuColumn ? style.miniGPUGap + style.miniGPUWidth : 0
-        let total = max(miniBarsWidth + beside, shortRateWidth)
+        let beside = showsColumns && gpuColumn ? style.miniGPUGap + style.miniGPUWidth : 0
+        let total = max(showsColumns ? miniBarsWidth + beside : 0, shortRateWidth, showsPower ? figureWidth("888.8W") : 0)
         var y = padY
         func row(_ block: Scene) {
             scene.append(block, at: .zero)
@@ -1080,18 +1162,21 @@ public struct SceneBuilder {
 
         if modules.contains(.cpu) {
             // The columns come first, so the figures under them are one list with one rhythm.
-            let rect = CGRect(x: padX, y: y, width: total - beside, height: style.points(48) + extra.height)
-            scene.append(bars(in: rect, mini: true), at: .zero)
-            if gpuColumn {
-                let column = CGRect(x: rect.maxX + style.miniGPUGap, y: y, width: style.miniGPUWidth, height: rect.height)
-                scene.append(gpuBar(in: column, frequency: false), at: .zero)
+            if showsColumns {
+                let rect = CGRect(x: padX, y: y, width: total - beside, height: style.points(48) + extra.height)
+                scene.append(bars(in: rect, mini: true), at: .zero)
+                if gpuColumn {
+                    let column = CGRect(x: rect.maxX + style.miniGPUGap, y: y, width: style.miniGPUWidth, height: rect.height)
+                    scene.append(gpuBar(in: column, frequency: false), at: .zero)
+                }
+                y = rect.maxY + gap
             }
-            y = rect.maxY + gap
             row(cpuFigure(x: padX, middle: y + style.badge / 2))
         }
         // In the order of the columns above: the processor, then the GPU.
         if showsGPU { row(gpuFigure(x: padX, middle: y + style.badge / 2)) }
         if modules.contains(.cpu) { row(temperatureFigure(x: padX, middle: y + style.badge / 2)) }
+        if showsPower { row(machinePowerFigure(x: padX, middle: y + style.badge / 2)) }
         if modules.contains(.memory) { row(memoryFigure(full: false, x: padX, middle: y + style.badge / 2).scene) }
         if modules.contains(.network) {
             row(shortRate(.download, \.downBytesPerSecond, x: padX, middle: y + style.badge / 2))

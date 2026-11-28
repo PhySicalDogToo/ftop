@@ -34,10 +34,13 @@ private let layoutOrderRenderDirectory = ProcessInfo.processInfo.environment["FT
             let network = ProcessNetworkSample(downloadBytesPerSecond: downloadRate, uploadBytesPerSecond: uploadRate)
             entries.append(
                 ProcessSample(
-                    pid: Int32(index + 1), name: "Application \(index + 1)", cpuPercent: Double(70 - index * 5), memoryBytes: memoryBytes, network: network))
+                    pid: Int32(index + 1), name: "Application \(index + 1)", cpuPercent: Double(70 - index * 5), memoryBytes: memoryBytes, network: network,
+                    gpuPercent: Double(30 - index * 3)))
         }
         snapshot.processes = .value(
-            ProcessList(top: entries, byMemory: entries, coversAllUsers: false, byDownload: entries, byUpload: entries, networkStatus: .available))
+            ProcessList(
+                top: entries, byMemory: entries, coversAllUsers: false, byDownload: entries, byUpload: entries, networkStatus: .available,
+                byGPU: entries, gpuStatus: .available))
         return snapshot
     }
 

@@ -162,6 +162,28 @@ import Testing
         #expect(try backend.persisted.manualServers == ["192.0.2.53"])
     }
 
+    @Test func nativeAuthorizationStatusSurvivesConfirmedNoWriteFailures() throws {
+        for stage in ["authorize", "commit"] {
+            for status: Int32 in [-60005, -60006, -60007] {
+                let backend = DNSFakeBackend(snapshot: snapshot())
+                backend.failureStage = stage
+                backend.failureCode = status == -60006 ? .authorizationCancelled : .permissionDenied
+                backend.failureAuthorizationStatus = status
+                do {
+                    _ = try DNSChangeTransaction.save(
+                        DNSChangeRequest(target: backend.snapshot.target(), mode: .automatic), backend: backend)
+                    Issue.record("Expected an authorization failure")
+                } catch let error as DNSChangeError {
+                    #expect(error.code == backend.failureCode)
+                    #expect(error.persistence == .unchanged)
+                    #expect(error.nativeAuthorizationStatus == status)
+                }
+                #expect(try backend.persisted.manualServers == ["192.0.2.53"])
+                #expect(!backend.events.contains("apply"))
+            }
+        }
+    }
+
     @Test func stageFailureUnlocksWithoutCommitAndDisabledProtocolDoesNotAuthorize() throws {
         let backend = DNSFakeBackend(snapshot: snapshot())
         backend.failureStage = "stage"
@@ -333,6 +355,7 @@ private final class DNSFakeBackend: DNSWriteBackend {
     var events: [String] = []
     var failureStage: String?
     var failureCode: DNSChangeError.Code?
+    var failureAuthorizationStatus: Int32?
     var hasExternalWriter = false
     var createdProtocol = false
     var commitStoresThenThrows = false
@@ -367,6 +390,10 @@ private final class DNSFakeBackend: DNSWriteBackend {
     func state() -> DNSState { events.append("state"); return DNSState(servers: ["203.0.113.53"], source: .systemDefault) }
     private func event(_ name: String) throws {
         events.append(name)
-        if failureStage == name { throw DNSChangeError(code: failureCode ?? (name == "authorize" ? .permissionDenied : .writeFailed), message: "Fixture failure") }
+        if failureStage == name {
+            throw DNSChangeError(
+                code: failureCode ?? (name == "authorize" ? .permissionDenied : .writeFailed),
+                nativeAuthorizationStatus: failureAuthorizationStatus, message: "Fixture failure")
+        }
     }
 }

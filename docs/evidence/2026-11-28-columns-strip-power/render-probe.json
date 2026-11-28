@@ -1,0 +1,53 @@
+{
+  "records" : [
+    {
+      "animations" : 1,
+      "column_layers" : 39,
+      "columns" : true,
+      "height" : 521,
+      "mean_ms" : 0.40908694999999995,
+      "p95_ms" : 0.46937499999999999,
+      "updates" : 160,
+      "view_layers" : 74,
+      "visible_window" : false,
+      "width" : 500
+    },
+    {
+      "animations" : 1,
+      "column_layers" : 0,
+      "columns" : false,
+      "height" : 406,
+      "mean_ms" : 0.28804685000000008,
+      "p95_ms" : 0.34712500000000002,
+      "updates" : 160,
+      "view_layers" : 35,
+      "visible_window" : false,
+      "width" : 225
+    },
+    {
+      "animations" : 1,
+      "column_layers" : 0,
+      "columns" : false,
+      "height" : 406,
+      "mean_ms" : 0.28457190624999984,
+      "p95_ms" : 0.33591599999999999,
+      "updates" : 160,
+      "view_layers" : 35,
+      "visible_window" : false,
+      "width" : 225
+    },
+    {
+      "animations" : 1,
+      "column_layers" : 39,
+      "columns" : true,
+      "height" : 521,
+      "mean_ms" : 0.40531536249999983,
+      "p95_ms" : 0.452208,
+      "updates" : 160,
+      "view_layers" : 74,
+      "visible_window" : false,
+      "width" : 500
+    }
+  ],
+  "scope" : "release, isolated hidden native UI, 160 measured updates\/run, alternating CPU\/GPU readings, motion on; no sensors or render-server performance measurement"
+}

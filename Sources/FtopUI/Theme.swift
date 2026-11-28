@@ -58,6 +58,8 @@ public struct PanelStyle: Equatable, Sendable {
     // Spacing.
     var paddingX: CGFloat { points(15) }
     var paddingY: CGFloat { points(13) }
+    var cornerPaddingX: CGFloat { points(13) }
+    var cornerPaddingY: CGFloat { points(11) }
     var moduleGap: CGFloat { points(15) }
     var columnGap: CGFloat { points(22) }
     var rowGap: CGFloat { points(7) }
@@ -71,6 +73,11 @@ public struct PanelStyle: Equatable, Sendable {
     var processNameWideWidth: CGFloat { points(124) }
     var processUnitGap: CGFloat { points(3) }
     var processStripNameWidth: CGFloat { points(104) }
+    /// Sort controls are available above every process list, including narrow forms.
+    var processControlsHeight: CGFloat { badge + innerGap }
+    var processControlsWidth: CGFloat {
+        CGFloat(ProcessSort.allCases.count) * badge + CGFloat(max(0, ProcessSort.allCases.count - 1)) * badgeGap
+    }
     /// Shared by every sort, including rates, so changing a sort or a reading never resizes the panel.
     @MainActor var processFigureRoom: CGFloat {
         Typesetter.width("888.8 GB/s", bodyStrong)

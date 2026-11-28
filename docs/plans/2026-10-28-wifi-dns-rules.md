@@ -1,5 +1,7 @@
 # Event-driven Wi-Fi DNS rules
 
+> Authorization recovery is updated by `2026-11-18-dns-interactive-recovery.md`: system denials can recover on a new interactive episode; explicit user cancellation still requires Save & Apply.
+
 Owner request on 2026-10-28: allow an exact DNS target per Wi-Fi name, apply it
 when the rule is first saved and when Wi-Fi changes, and keep the UI consistent
 with the floating monitor. Do not restore any Clash/Mihomo/TUN cooperation.

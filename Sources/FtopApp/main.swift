@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var snapWork: DispatchWorkItem?
     private var samplingMode = SamplingMode.off
     private var samplingGeneration: UInt64 = 0
+    private var processGPURequested = false
     /// Mirrors the UI's departure time only to avoid briefly showing expired rows
     /// before the sampler's asynchronous expiry notification reaches the main queue.
     private var processNetworkRetentionDeadline: TimeInterval?
@@ -288,6 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let frame = NSRect(
             x: anchor.right ? old.maxX - size.width : old.minX, y: anchor.top ? old.maxY - size.height : old.minY,
             width: size.width, height: size.height)
+        // A newly selected layout may already fill the dragged frame exactly.
+        // Save that choice even when no snap animation or frame change is needed.
+        UserDefaults.standard.set(try? JSONEncoder().encode(model.choice), forKey: Self.choiceKey)
         guard frame != old else { return }
         if animated, model.config.motion, model.motionAllowed, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             settling = true
@@ -299,14 +303,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             glide.stop()
             panel.setFrame(frame, display: true)
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(model.choice), forKey: Self.choiceKey)
     }
 
     /// Picks the layout again after something that changes layout sizes, keeping the
     /// current one where it is still offered.
-    private func relayout() {
+    private func relayout(reconsider: Bool = false) {
         applyMinimumSize()
-        if !model.offers(model.choice.candidate) { model.setChoice(model.choice(for: panel.frame.size)) }
+        if reconsider || !model.offers(model.choice.candidate) { model.setChoice(model.choice(for: panel.frame.size)) }
         model.render()
         hug(keeping: nearestCorner(), animated: false)
     }
@@ -322,7 +325,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) {
         guard panel.inLiveResize else { return }
         let choice = model.choice(for: panel.frame.size, coarse: true)
-        if choice != model.choice { model.setChoice(choice) }
+        if choice != model.choice {
+            model.setChoice(choice)
+            updateSampling()
+        }
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -337,6 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         resizeStart = nil
         hug(keeping: anchor, animated: true)
+        updateSampling()
     }
 
     /// After a move settles, snap to the screen margins when close to them.
@@ -412,7 +419,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// just that shows, and nothing otherwise.
     private func updateSampling(restart: Bool = false) {
         let wanted: SamplingMode = panelShowing ? .full : (statusItem != nil ? .menuBarOnly : .off)
-        guard wanted != samplingMode || restart else { return }
+        let wantsGPU =
+            wanted == .full && model.config.processSort == .gpu
+            && model.config.shown.contains(.processes) && model.choice.candidate.showsProcessRanking
+        let gpuDemandChanged = wantsGPU != processGPURequested
+        guard wanted != samplingMode || restart || gpuDemandChanged else { return }
         if wanted != .full {
             processNetworkRetentionDeadline = nil
             model.resetProcessNetwork(loading: false)
@@ -420,6 +431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.resetProcessNetwork(loading: model.config.processSort.isNetwork && model.config.shown.contains(.processes))
             model.render()
         }
+        if gpuDemandChanged {
+            model.resetProcessGPU(loading: wantsGPU)
+            if wanted == .full { model.render() }
+        } else if !wantsGPU {
+            model.resetProcessGPU(loading: false)
+        }
+        processGPURequested = wantsGPU
         samplingGeneration &+= 1
         let generation = samplingGeneration
         samplingMode = wanted
@@ -435,7 +453,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let modules = wanted == .full ? model.config.shown + forMenuBar.filter { !model.config.shown.contains($0) } : forMenuBar
         sampler.start(
             interval: model.config.interval, modules: modules, usageOnly: wanted == .menuBarOnly,
-            processNetwork: wanted == .full && model.config.processSort.isNetwork && model.config.shown.contains(.processes)
+            processNetwork: wanted == .full && model.config.processSort.isNetwork && model.config.shown.contains(.processes),
+            processGPU: wantsGPU
         ) { [weak self] snapshot in
             Task { @MainActor [weak self] in
                 guard let self, self.samplingGeneration == generation else { return }
@@ -610,12 +629,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let needsRestart =
             config.interval != old.interval || config.shown != old.shown || config.menuBar != old.menuBar || config.menuBarShows != old.menuBarShows
             || config.processSort.isNetwork != old.processSort.isNetwork
+            || (config.processSort == .gpu) != (old.processSort == .gpu)
         let layoutChanged = model.apply(config)
         applyFloating()
         updateStatusItem()
         updater.mode = config.updates
         control.refresh(controlState)
-        if layoutChanged { relayout() } else { model.render() }
+        if layoutChanged { relayout(reconsider: config.columns != old.columns) } else { model.render() }
         updateSampling(restart: needsRestart)
         updateDNSStatus()
     }
@@ -668,6 +688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func didWake() {
         processNetworkRetentionDeadline = nil
         model.resetProcessNetwork(loading: panelShowing && model.config.processSort.isNetwork && model.config.shown.contains(.processes))
+        model.resetProcessGPU(loading: panelShowing && model.config.processSort == .gpu && model.config.shown.contains(.processes))
         if panelShowing { model.render() }
         sampler.stop()
         updateSampling(restart: true)
@@ -702,6 +723,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pullOnScreen()
         if samplingMode != .full {
             model.resetProcessNetwork(loading: model.config.processSort.isNetwork && model.config.shown.contains(.processes))
+            model.resetProcessGPU(loading: model.config.processSort == .gpu && model.config.shown.contains(.processes))
             model.render()
         }
         panel.orderFrontRegardless()
@@ -726,6 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.setChoice(model.choice(for: CGSize(width: parts[0], height: parts[1])))
         hug(keeping: Anchor(right: true, top: true), animated: false)
         pullOnScreen()
+        updateSampling()
     }
 
     @objc private func choosePalette(_ item: NSMenuItem) {

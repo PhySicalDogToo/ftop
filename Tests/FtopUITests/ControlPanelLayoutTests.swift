@@ -19,7 +19,7 @@ import Testing
                 face.frame = CGRect(origin: .zero, size: face.fittingSize)
                 let targets = face.targetLayout
                 let discs = targets.filter { $0.discFrame != nil }
-                #expect(discs.count == Config.optional.count + 5 + PaletteID.allCases.count + 1)
+                #expect(discs.count == Config.optional.count + 6 + PaletteID.allCases.count + 1)
                 #expect(Set(discs.map(\.item)).isSuperset(of: Config.optional.map { .module($0) }))
                 #expect(targets.count == discs.count + (expanded ? 8 : 0))
                 for target in targets {
@@ -47,5 +47,28 @@ import Testing
                 #expect(lastModule.discFrame?.width == PanelStyle.controlDisc)
             }
         }
+    }
+
+    @Test func columnDiscChangesOnlyColumnRenderingAndPublishesPersistentKey() throws {
+        var config = Config()
+        config.motion = false
+        config.processSort = .gpu
+        let face = ControlFace(state: .init(config: config))
+        face.frame = CGRect(origin: .zero, size: face.fittingSize)
+        let target = try #require(face.targetLayout.first { $0.item == .columns })
+        let point = CGPoint(x: target.hitFrame.midX, y: target.hitFrame.midY)
+        var changes: [(Config, String, String)] = []
+        face.onChange = { changes.append(($0, $1, $2)) }
+        #expect(face.activate(at: point))
+        var expected = config
+        expected.columns = false
+        #expect(changes.count == 1)
+        #expect(changes.first?.0 == expected)
+        #expect(changes.first?.1 == "columns")
+        #expect(changes.first?.2 == "false")
+        #expect(face.activate(at: point))
+        #expect(changes.count == 2)
+        #expect(changes.last?.0 == config)
+        #expect(changes.last?.2 == "true")
     }
 }

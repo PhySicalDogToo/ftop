@@ -125,7 +125,8 @@ import Testing
         var entry = sample(1, down: 1234, up: 5678, cpu: 400, memory: 1024)
         entry.members = [ProcessMember(name: "helper", cpuPercent: 200, memoryBytes: 512, network: entry.network, usageAvailable: false)]
         let list = ProcessList(
-            top: [entry], byMemory: [entry], coversAllUsers: true, byDownload: [entry], byUpload: [entry], networkStatus: .available, networkNote: "source"
+            top: [entry], byMemory: [entry], coversAllUsers: true, byDownload: [entry], byUpload: [entry], networkStatus: .available, networkNote: "source",
+            byGPU: [entry], gpuStatus: .available
         )
         .asShareOfMachine(cores: 8)
         for sort in ProcessSort.allCases {

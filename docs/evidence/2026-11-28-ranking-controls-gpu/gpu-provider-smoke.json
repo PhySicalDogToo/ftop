@@ -1,0 +1,10 @@
+{
+  "active_rows" : 4,
+  "app_attributed_rows" : 25,
+  "gpu_only_cpu_is_unavailable" : true,
+  "initial_status" : "Optional(FtopCore.ProcessGPUStatus.loading)",
+  "max_percent" : 20.111868178968781,
+  "rows" : 41,
+  "sample_ms" : 3.3847916638478637,
+  "status" : "available"
+}

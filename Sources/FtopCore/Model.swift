@@ -225,6 +225,23 @@ public enum ProcessNetworkStatus: Sendable, Codable, Equatable {
     }
 }
 
+/// Availability of GPU execution-time rates. Unknown is distinct from measured zero.
+public enum ProcessGPUStatus: Sendable, Codable, Equatable {
+    case notCollected, loading, available
+    case unavailable(String)
+
+    public var isAvailable: Bool { if case .available = self { return true }; return false }
+    public var isLoading: Bool { if case .loading = self { return true }; return false }
+    public var reason: String? {
+        switch self {
+        case .notCollected: "per-process GPU activity is not being collected"
+        case .loading: "waiting for two GPU counter samples"
+        case .available: nil
+        case .unavailable(let reason): reason
+        }
+    }
+}
+
 /// One process folded into an app's entry.
 public struct ProcessMember: Sendable, Codable, Equatable {
     public var name: String
@@ -232,18 +249,22 @@ public struct ProcessMember: Sendable, Codable, Equatable {
     public var cpuPercent: Double
     public var memoryBytes: UInt64
     public var network: ProcessNetworkSample?
-    /// False for a network-only process whose CPU and memory were not read.
+    /// False for a traffic- or GPU-only process whose CPU and memory were not read.
     public var usageAvailable: Bool
+    /// System-visible GPU execution time per wall second, in percent. Nil is unknown;
+    /// parallel engines may overlap, so this is not a partition of global GPU usage.
+    public var gpuPercent: Double?
 
-    public init(name: String, cpuPercent: Double, memoryBytes: UInt64, network: ProcessNetworkSample? = nil, usageAvailable: Bool = true) {
+    public init(name: String, cpuPercent: Double, memoryBytes: UInt64, network: ProcessNetworkSample? = nil, usageAvailable: Bool = true, gpuPercent: Double? = nil) {
         self.name = name
         self.cpuPercent = cpuPercent
         self.memoryBytes = memoryBytes
         self.network = network
         self.usageAvailable = usageAvailable
+        self.gpuPercent = gpuPercent
     }
 
-    private enum CodingKeys: String, CodingKey { case name, cpuPercent, memoryBytes, network, usageAvailable }
+    private enum CodingKeys: String, CodingKey { case name, cpuPercent, memoryBytes, network, usageAvailable, gpuPercent }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -252,12 +273,13 @@ public struct ProcessMember: Sendable, Codable, Equatable {
         memoryBytes = try values.decode(UInt64.self, forKey: .memoryBytes)
         network = try values.decodeIfPresent(ProcessNetworkSample.self, forKey: .network)
         usageAvailable = try values.decodeIfPresent(Bool.self, forKey: .usageAvailable) ?? true
+        gpuPercent = try values.decodeIfPresent(Double.self, forKey: .gpuPercent)
     }
 }
 
 /// What a process list is ranked by.
 public enum ProcessSort: String, Sendable, Codable, CaseIterable {
-    case cpu, memory, download, upload
+    case cpu, memory, gpu, download, upload
 
     public var isNetwork: Bool { self == .download || self == .upload }
 }
@@ -275,15 +297,18 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
     /// The processes folded into this entry, heaviest first; empty for a single process.
     public var members: [ProcessMember]
     public var network: ProcessNetworkSample?
-    /// False when only traffic was read. CPU and memory placeholders must not be shown.
+    /// False when only traffic or GPU activity was read. Unknown usage is never zero.
     public var usageAvailable: Bool
+    /// System-visible GPU execution time per wall second, in percent. Nil is unknown;
+    /// parallel engines may overlap, so this is not a partition of global GPU usage.
+    public var gpuPercent: Double?
 
     /// Stable while the entry stays in the list: the app, or the process.
     public var id: String { appPath ?? "pid \(pid)" }
 
     public init(
         pid: Int32, name: String, cpuPercent: Double, memoryBytes: UInt64, appPath: String? = nil, members: [ProcessMember] = [],
-        network: ProcessNetworkSample? = nil, usageAvailable: Bool = true
+        network: ProcessNetworkSample? = nil, usageAvailable: Bool = true, gpuPercent: Double? = nil
     ) {
         self.pid = pid
         self.name = name
@@ -293,9 +318,10 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
         self.members = members
         self.network = network
         self.usageAvailable = usageAvailable
+        self.gpuPercent = gpuPercent
     }
 
-    private enum CodingKeys: String, CodingKey { case pid, name, cpuPercent, memoryBytes, appPath, members, network, usageAvailable }
+    private enum CodingKeys: String, CodingKey { case pid, name, cpuPercent, memoryBytes, appPath, members, network, usageAvailable, gpuPercent }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -307,6 +333,7 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
         members = try values.decodeIfPresent([ProcessMember].self, forKey: .members) ?? []
         network = try values.decodeIfPresent(ProcessNetworkSample.self, forKey: .network)
         usageAvailable = try values.decodeIfPresent(Bool.self, forKey: .usageAvailable) ?? true
+        gpuPercent = try values.decodeIfPresent(Double.self, forKey: .gpuPercent)
     }
 
     /// The app bundle a process at `path` belongs to: a helper inside Chrome's bundle belongs to Chrome.
@@ -332,6 +359,14 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
                 guard first.usageAvailable else { return false }
                 if sort == .cpu, first.cpuPercent != second.cpuPercent { return first.cpuPercent > second.cpuPercent }
                 return first.memoryBytes > second.memoryBytes
+            case .gpu:
+                let a = first.gpuPercent.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                let b = second.gpuPercent.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                switch (a, b) {
+                case (.some(let a), .some(let b)): return a > b
+                case (.some, .none): return true
+                default: return false
+                }
             case .download, .upload:
                 let a = sort == .download ? first.network?.downloadBytesPerSecond : first.network?.uploadBytesPerSecond
                 let b = sort == .download ? second.network?.downloadBytesPerSecond : second.network?.uploadBytesPerSecond
@@ -346,6 +381,15 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
             let group = groups[key]!.sorted(by: heavier)
             guard let path = group[0].appPath, group.count > 1 || group[0].members.isEmpty else { return group[0] }
             let name = String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".app", with: "")
+            func gpuTotal() -> Double? {
+                var total = 0.0
+                for member in group {
+                    guard let value = member.gpuPercent, value.isFinite, value >= 0 else { return nil }
+                    total += value
+                    guard total.isFinite else { return nil }
+                }
+                return total
+            }
             let network: ProcessNetworkSample? =
                 group.allSatisfy { $0.network != nil }
                 ? ProcessNetworkSample(
@@ -356,9 +400,12 @@ public struct ProcessSample: Sendable, Codable, Equatable, Identifiable {
                 memoryBytes: group.reduce(0) { $0 + $1.memoryBytes }, appPath: path,
                 members: group.count > 1
                     ? group.map {
-                        ProcessMember(name: $0.name, cpuPercent: $0.cpuPercent, memoryBytes: $0.memoryBytes, network: $0.network, usageAvailable: $0.usageAvailable)
+                        ProcessMember(
+                            name: $0.name, cpuPercent: $0.cpuPercent, memoryBytes: $0.memoryBytes, network: $0.network, usageAvailable: $0.usageAvailable,
+                            gpuPercent: $0.gpuPercent)
                     } : [],
-                network: network, usageAvailable: group.allSatisfy(\.usageAvailable))
+                network: network, usageAvailable: group.allSatisfy(\.usageAvailable),
+                gpuPercent: gpuTotal())
         }
         return entries.sorted(by: heavier)
     }
@@ -372,6 +419,10 @@ public struct ProcessList: Sendable, Codable, Equatable {
     /// Independent complete traffic candidates, folded before truncation.
     public var byDownload: [ProcessSample]
     public var byUpload: [ProcessSample]
+    /// Independent GPU candidates, folded before truncation; not a CPU top-list subset.
+    public var byGPU: [ProcessSample]
+    public var gpuStatus: ProcessGPUStatus
+    public var gpuNote: String?
     /// An available empty list is a valid sample, unlike an unavailable reader.
     public var networkStatus: ProcessNetworkStatus
     /// Attribution or coverage information, such as traffic owned by a VPN core.
@@ -385,7 +436,8 @@ public struct ProcessList: Sendable, Codable, Equatable {
 
     public init(
         top: [ProcessSample], byMemory: [ProcessSample] = [], coversAllUsers: Bool, helperOutdated: Bool = false,
-        byDownload: [ProcessSample] = [], byUpload: [ProcessSample] = [], networkStatus: ProcessNetworkStatus = .notCollected, networkNote: String? = nil
+        byDownload: [ProcessSample] = [], byUpload: [ProcessSample] = [], networkStatus: ProcessNetworkStatus = .notCollected, networkNote: String? = nil,
+        byGPU: [ProcessSample] = [], gpuStatus: ProcessGPUStatus = .notCollected, gpuNote: String? = nil
     ) {
         self.top = top
         self.byMemory = byMemory
@@ -395,9 +447,14 @@ public struct ProcessList: Sendable, Codable, Equatable {
         self.byUpload = byUpload
         self.networkStatus = networkStatus
         self.networkNote = networkNote
+        self.byGPU = byGPU
+        self.gpuStatus = gpuStatus
+        self.gpuNote = gpuNote
     }
 
-    private enum CodingKeys: String, CodingKey { case top, byMemory, coversAllUsers, helperOutdated, byDownload, byUpload, networkStatus, networkNote }
+    private enum CodingKeys: String, CodingKey {
+        case top, byMemory, coversAllUsers, helperOutdated, byDownload, byUpload, networkStatus, networkNote, byGPU, gpuStatus, gpuNote
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -409,6 +466,9 @@ public struct ProcessList: Sendable, Codable, Equatable {
         byUpload = try values.decodeIfPresent([ProcessSample].self, forKey: .byUpload) ?? []
         networkStatus = try values.decodeIfPresent(ProcessNetworkStatus.self, forKey: .networkStatus) ?? .notCollected
         networkNote = try values.decodeIfPresent(String.self, forKey: .networkNote)
+        byGPU = try values.decodeIfPresent([ProcessSample].self, forKey: .byGPU) ?? []
+        gpuStatus = try values.decodeIfPresent(ProcessGPUStatus.self, forKey: .gpuStatus) ?? .notCollected
+        gpuNote = try values.decodeIfPresent(String.self, forKey: .gpuNote)
     }
 
     /// Returns exactly the requested ranking, with no fallback to a different measure.
@@ -416,6 +476,7 @@ public struct ProcessList: Sendable, Codable, Equatable {
         switch sort {
         case .cpu: top
         case .memory: byMemory
+        case .gpu: gpuStatus.isAvailable ? byGPU : []
         case .download: networkStatus.isAvailable ? byDownload : []
         case .upload: networkStatus.isAvailable ? byUpload : []
         }
@@ -443,6 +504,7 @@ public struct ProcessList: Sendable, Codable, Equatable {
         list.byMemory = converted(byMemory)
         list.byDownload = converted(byDownload)
         list.byUpload = converted(byUpload)
+        list.byGPU = converted(byGPU)
         return list
     }
 }
@@ -536,7 +598,7 @@ extension Snapshot {
             return ProcessSample(
                 pid: Int32(100 + index), name: name,
                 cpuPercent: max(1, 140 / Double(index + 1)), memoryBytes: UInt64(Double(8_800_000_000) / Double((index * 7) % 11 + 1)),
-                appPath: samplePaths[name])
+                appPath: samplePaths[name], gpuPercent: Double((index * 13 + 7) % 37))
         }
         let byMemory = ProcessSample.folded(list, by: .memory)
         let gigabyte: UInt64 = 1_073_741_824
@@ -548,7 +610,10 @@ extension Snapshot {
                     total: 36 * gigabyte, used: 21 * gigabyte + gigabyte / 2, compressed: 3 * gigabyte,
                     swapUsed: gigabyte * 8 / 10, swapTotal: 2 * gigabyte, pressure: .value(.normal))),
             network: .value(NetworkSample(downBytesPerSecond: 2_400_000, upBytesPerSecond: 188_000)),
-            processes: .value(ProcessList(top: ProcessSample.folded(list, by: .cpu), byMemory: byMemory, coversAllUsers: true)),
+            processes: .value(
+                ProcessList(
+                    top: ProcessSample.folded(list, by: .cpu), byMemory: byMemory, coversAllUsers: true,
+                    byGPU: ProcessSample.folded(list, by: .gpu), gpuStatus: .available)),
             gpu: .value(
                 GPUSample(
                     usage: 0.37, frequencyMHz: .value(620), maxFrequencyMHz: 1578, memoryBytes: .value(gigabyte * 14 / 10),

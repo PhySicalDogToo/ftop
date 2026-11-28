@@ -152,6 +152,7 @@ enum DNSChangeTransaction {
                 let code = (error as? DNSChangeError)?.code ?? .writeFailed
                 throw DNSChangeError(
                     code: code, persistence: .unchanged, currentManualServers: try? current.manualServers,
+                    nativeAuthorizationStatus: (error as? DNSChangeError)?.nativeAuthorizationStatus,
                     message: "DNS could not be saved; a fresh read confirms the previous values are unchanged. Check permission or reopen Network settings.")
             }
             if let current { throw persistedFailure(.writeFailed, verified: current, candidate: candidate, addresses: addresses) }
@@ -247,6 +248,7 @@ final class DNSNativeBackend: DNSWiFiRulesWriteBackend {
         guard status == errAuthorizationSuccess, let authorization else {
             throw DNSChangeError(
                 code: status == errAuthorizationCanceled ? .authorizationCancelled : .permissionDenied,
+                nativeAuthorizationStatus: status == errAuthorizationSuccess ? nil : status,
                 message: "macOS did not authorize this network change. No DNS was saved. Use an administrator account or Network settings.")
         }
         self.authorization = authorization
@@ -291,6 +293,7 @@ final class DNSNativeBackend: DNSWiFiRulesWriteBackend {
             throw DNSChangeError(
                 code: status == errAuthorizationCanceled
                     ? .authorizationCancelled : .permissionDenied,
+                nativeAuthorizationStatus: status,
                 message:
                     "Network authorization is unavailable or expired. No DNS was saved by this authorization check."
             )

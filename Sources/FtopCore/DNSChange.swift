@@ -66,14 +66,21 @@ public struct DNSChangeError: LocalizedError, Sendable, Equatable {
     public var code: Code
     public var persistence: Persistence
     public var currentManualServers: [String]?
+    /// The unmodified Authorization Services result, when that API failed.
+    /// SystemConfiguration errors do not share this diagnostic namespace.
+    public var nativeAuthorizationStatus: Int32?
     public var message: String
     public var isConflict: Bool { code == .conflict || code == .invalidTarget }
     public var errorDescription: String? { message }
 
-    public init(code: Code, persistence: Persistence = .unchanged, currentManualServers: [String]? = nil, message: String) {
+    public init(
+        code: Code, persistence: Persistence = .unchanged, currentManualServers: [String]? = nil,
+        nativeAuthorizationStatus: Int32? = nil, message: String
+    ) {
         self.code = code
         self.persistence = persistence
         self.currentManualServers = currentManualServers
+        self.nativeAuthorizationStatus = nativeAuthorizationStatus
         self.message = message
     }
 }

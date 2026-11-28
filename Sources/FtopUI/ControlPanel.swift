@@ -240,7 +240,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     }
 
     enum Item: Hashable {
-        case module(ModuleID), floating, menuBar, motion, panel, quit, palette(PaletteID), more
+        case module(ModuleID), floating, menuBar, motion, columns, panel, quit, palette(PaletteID), more
         case shows, interval, rows, ranking, language, updates, dns, file
     }
 
@@ -279,6 +279,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     private var pressed: Item?
     private var tracking: NSTrackingArea?
     private var dnsToolTipTag: NSView.ToolTipTag?
+    private var columnsToolTipTag: NSView.ToolTipTag?
 
     private static let intervals: [Double] = [0.5, 1, 2, 5, 10]
     private static let rowCounts = [3, 5, 7, 9, 12, 16, 24]
@@ -306,7 +307,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     private var grid: [[Item]] {
         [
             Config.optional.map { .module($0) },
-            [.floating, .menuBar, .motion, .panel, .quit],
+            [.floating, .menuBar, .motion, .columns, .panel, .quit],
             PaletteID.allCases.map { .palette($0) },
         ]
     }
@@ -378,13 +379,14 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .floating: config.floating
         case .menuBar: config.menuBar
         case .motion: config.motion
+        case .columns: config.columns
         default: false
         }
     }
 
     private func isSwitch(_ item: Item) -> Bool {
         switch item {
-        case .module, .floating, .menuBar, .motion: true
+        case .module, .floating, .menuBar, .motion, .columns: true
         default: false
         }
     }
@@ -395,6 +397,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .floating: Strings.pick("On Top", "置顶")
         case .menuBar: Strings.pick("Menu Bar", "菜单栏")
         case .motion: Strings.pick("Smooth", "平滑")
+        case .columns: Strings.pick("Columns", "柱体")
         case .panel: state.panelVisible ? Strings.pick("Hide", "收起") : Strings.pick("Show", "显示")
         case .quit: Strings.pick("Quit", "退出")
         case .palette(let palette): palette.displayName
@@ -418,6 +421,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .floating: "pin"
         case .menuBar: "menubar.rectangle"
         case .motion: "alternatingcurrent"
+        case .columns: "chart.bar.fill"
         case .panel: state.panelVisible ? "eye.slash" : "eye"
         case .quit: "power"
         case .more: expanded ? "chevron.up" : "chevron.down"
@@ -480,6 +484,10 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         if let dnsToolTipTag {
             removeToolTip(dnsToolTipTag)
             self.dnsToolTipTag = nil
+        }
+        if let columnsToolTipTag {
+            removeToolTip(columnsToolTipTag)
+            self.columnsToolTipTag = nil
         }
         host.sublayers?.forEach { $0.removeFromSuperlayer() }
         discs = []
@@ -548,6 +556,9 @@ final class ControlFace: NSView, NSViewToolTipOwner {
                     host.addSublayer(entry.layer)
                     host.addSublayer(entry.label)
                     discs.append(entry)
+                    if item == .columns {
+                        columnsToolTipTag = addToolTip(entry.cell, owner: self, userData: nil)
+                    }
                 }
             }
 
@@ -703,7 +714,13 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         _ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
         point: NSPoint, userData data: UnsafeMutableRawPointer?
     ) -> String {
-        tag == dnsToolTipTag ? dnsTooltipText : ""
+        if tag == dnsToolTipTag { return dnsTooltipText }
+        if tag == columnsToolTipTag {
+            return Strings.pick(
+                "Draw CPU/GPU columns. Turn off to reduce drawing and animation work; numeric readings remain.",
+                "绘制 CPU/GPU 柱体。关闭可减少绘制与动画开销，保留数值显示。")
+        }
+        return ""
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -745,6 +762,9 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .motion:
             state.config.motion.toggle()
             flipped(item, "motion", config.motion ? "true" : "false")
+        case .columns:
+            state.config.columns.toggle()
+            flipped(item, "columns", config.columns ? "true" : "false")
         case .palette(let palette):
             guard palette != config.palette else { return }
             state.config.palette = palette

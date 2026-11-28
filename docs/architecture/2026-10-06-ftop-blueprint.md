@@ -653,3 +653,20 @@ mechanism; the separate current-service editor has since been removed.
   diagnostic/backoff. Per-source elapsed time is finite and positive, including
   supported 10-second refresh; the independent absolute native-frame age limit
   stays six seconds. No helper privilege or system-setting path changes.
+
+## Amendment: optional column rendering (2026-11-28)
+
+`Config.columns` is an opt-out rendering preference, independent of module demand
+and `motion`. PanelModel invalidates measured sizes when it changes and passes it
+to SceneBuilder for measurement, live geometry and stretch limits. App refits the
+current frame when toggled. No new sampling path, timer, helper or system API is
+introduced; sensor collection and numeric readings are unchanged.
+
+A disabled column produces no BarsItem, core hover targets or frequency captions.
+Column-free layouts stack statistics above the selected ranking, retaining wide
+process columns without a tall empty statistics column. No height is reserved or
+stretched for removed columns. PanelCanvas clears absent CoreBarsView contents;
+clear removes track/fill/tick animations, detaches tracks and resets the item so
+reenabling rebuilds from a clean structure. Memory meters and badge arcs remain.
+Horizontal rich/plain and vertical strips reserve fixed room for enabled
+whole-machine watts via the neutral machine badge; unavailable stays unknown.

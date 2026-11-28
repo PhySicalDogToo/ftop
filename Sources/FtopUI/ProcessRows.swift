@@ -570,12 +570,13 @@ private final class CardFace: NSView {
 
         // One pair per row. Network rates have no share arc: their collector's scope
         // can include local or proxy traffic and is not the physical interface total.
-        let figures: [(Glyph, Paint, String, String, Double?)] = [
+        var figures: [(Glyph, Paint, String, String, Double?)] = [
             (.cpu, .performance, card.cpu, card.cpu == "—" ? "" : "%", card.cpu == "—" ? nil : card.cpuShare),
             (.memory, PanelStyle.pressurePaint(.normal), card.memory, card.memoryUnit.isEmpty ? "" : card.memoryUnit + "B", card.memory == "—" ? nil : card.memoryShare),
             (.download, .secondary, card.download, card.downloadUnit, nil),
             (.upload, .secondary, card.upload, card.uploadUnit, nil),
         ]
+        if let gpu = card.gpu { figures.append((.gpu, .gpu, gpu, gpu == "—" ? "" : "%", nil)) }
         for (index, figure) in figures.enumerated() {
             let (glyph, paint, value, unit, share) = figure
             let frame = layout.metricFrames[index]
@@ -638,10 +639,12 @@ struct ProcessCardLayout {
             min(PanelStyle.processCardMaximumWidth, max(PanelStyle.processCardMinimumWidth, pad * 2 + max(titleWidth, metricWidth * 2 + columnGap, membersWidth))))
         let cellWidth = (width - pad * 2 - columnGap) / 2
         let top = pad + PanelStyle.processCardIcon + gap
-        metricFrames = (0..<4).map { index in
+        let metricCount = card.gpu == nil ? 4 : 5
+        metricFrames = (0..<metricCount).map { index in
             CGRect(x: pad + CGFloat(index % 2) * (cellWidth + columnGap), y: top + CGFloat(index / 2) * (style.badge + gap), width: cellWidth, height: style.badge)
         }
-        var y = top + style.badge * 2 + gap
+        let metricRows = CGFloat((metricCount + 1) / 2)
+        var y = top + style.badge * metricRows + gap * (metricRows - 1)
         memberFrames = []
         if !card.members.isEmpty {
             y += gap
@@ -650,7 +653,8 @@ struct ProcessCardLayout {
                 y += PanelStyle.processCardRowPitch
             }
         }
-        noteLines = Self.wrapped(card.networkNote ?? "", width: width - pad * 2, font: style.caption)
+        let notes = [card.gpuNote, card.networkNote].compactMap { $0 }.joined(separator: "\n")
+        noteLines = Self.wrapped(notes, width: width - pad * 2, font: style.caption)
         noteFrames = []
         if !noteLines.isEmpty {
             y += gap

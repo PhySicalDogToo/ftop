@@ -73,6 +73,9 @@ public struct ProcessCard: Hashable, Sendable {
     public var uploadUnit: String = ""
     /// The process collector's scope and proxy attribution, independent of physical interface totals.
     public var networkNote: String? = nil
+    /// GPU execution-time rate, shown when measured or selected. Nil leaves the old card unchanged.
+    public var gpu: String? = nil
+    public var gpuNote: String? = nil
 
     public struct Member: Hashable, Sendable {
         public var name: String

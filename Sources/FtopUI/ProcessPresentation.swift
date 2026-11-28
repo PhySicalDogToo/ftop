@@ -23,7 +23,7 @@ enum ProcessPresentation {
 
     /// Uses the list's existing reserved row; a status never changes layout geometry.
     static func placeholder(_ list: ProcessList?, sortedBy sort: ProcessSort) -> String {
-        sort.isNetwork && list?.networkStatus.isLoading == true ? loadingText : "—"
+        (sort.isNetwork && list?.networkStatus.isLoading == true) || (sort == .gpu && list?.gpuStatus.isLoading == true) ? loadingText : "—"
     }
     struct Figure: Equatable {
         var number: String
@@ -36,6 +36,7 @@ enum ProcessPresentation {
         switch sort {
         case .cpu: "CPU"
         case .memory: Strings.pick("Memory", "内存")
+        case .gpu: "GPU"
         case .download: Strings.pick("Download", "下载")
         case .upload: Strings.pick("Upload", "上传")
         }
@@ -45,6 +46,7 @@ enum ProcessPresentation {
         switch sort {
         case .cpu: .cpu
         case .memory: .memory
+        case .gpu: .gpu
         case .download: .download
         case .upload: .upload
         }
@@ -54,8 +56,40 @@ enum ProcessPresentation {
         switch sort {
         case .cpu: .performance
         case .memory: PanelStyle.pressurePaint(.normal)
+        case .gpu: .gpu
         case .download, .upload: .secondary
         }
+    }
+
+    static var gpuScope: String {
+        Strings.pick(
+            "Driver-reported GPU execution time per second. Coverage may be incomplete and counters may update late; parallel work can overlap. Totals are not a share of overall GPU utilization.",
+            "按系统可见的 GPU 执行时间统计；部分应用可能无法读取，计数可能延后更新。并行任务可叠加，合计不等于全机 GPU 利用率。")
+    }
+
+    static func sortHint(_ sort: ProcessSort) -> String {
+        switch sort {
+        case .cpu: Strings.pick("Rank by CPU usage", "按 CPU 占用排序")
+        case .memory: Strings.pick("Rank by memory usage", "按内存占用排序")
+        case .gpu: Strings.pick("Rank by GPU execution time", "按 GPU 执行时间排序") + "\n" + gpuScope
+        case .download: Strings.pick("Rank by download speed", "按下载速度排序")
+        case .upload: Strings.pick("Rank by upload speed", "按上传速度排序")
+        }
+    }
+
+    static func gpuFigure(_ percent: Double?) -> Figure {
+        guard let percent, percent.isFinite, percent >= 0 else { return .unavailable }
+        let number: String
+        if percent > 999 {
+            number = ">999"
+        } else if percent > 0 && percent < 0.1 {
+            number = "<0.1"
+        } else if percent < 10 {
+            number = String(format: "%.1f", percent)
+        } else {
+            number = String(format: "%.0f", percent)
+        }
+        return Figure(number: number, unit: "%")
     }
 
     static func rate(_ value: Double?) -> Figure {
@@ -76,14 +110,20 @@ enum ProcessPresentation {
     }
 
     static func figure(_ entry: ProcessSample, sortedBy sort: ProcessSort, cores: Int) -> Figure {
-        figure(cpu: entry.cpuPercent, memory: entry.memoryBytes, usageAvailable: entry.usageAvailable, network: entry.network, sortedBy: sort, cores: cores)
+        figure(
+            cpu: entry.cpuPercent, memory: entry.memoryBytes, usageAvailable: entry.usageAvailable, network: entry.network, gpu: entry.gpuPercent, sortedBy: sort,
+            cores: cores)
     }
 
     static func figure(_ member: ProcessMember, sortedBy sort: ProcessSort, cores: Int) -> Figure {
-        figure(cpu: member.cpuPercent, memory: member.memoryBytes, usageAvailable: member.usageAvailable, network: member.network, sortedBy: sort, cores: cores)
+        figure(
+            cpu: member.cpuPercent, memory: member.memoryBytes, usageAvailable: member.usageAvailable, network: member.network, gpu: member.gpuPercent, sortedBy: sort,
+            cores: cores)
     }
 
-    private static func figure(cpu: Double, memory: UInt64, usageAvailable: Bool, network: ProcessNetworkSample?, sortedBy sort: ProcessSort, cores: Int) -> Figure {
+    private static func figure(cpu: Double, memory: UInt64, usageAvailable: Bool, network: ProcessNetworkSample?, gpu: Double?, sortedBy sort: ProcessSort, cores: Int)
+        -> Figure
+    {
         switch sort {
         case .cpu:
             return usageAvailable ? Figure(number: Format.processShare(percentOfOneCore: cpu, cores: cores), unit: "%") : .unavailable
@@ -91,6 +131,7 @@ enum ProcessPresentation {
             guard usageAvailable else { return .unavailable }
             let text = Format.processMemory(memory)
             return Figure(number: String(text.dropLast()), unit: String(text.suffix(1)))
+        case .gpu: return gpuFigure(gpu)
         case .download: return rate(network?.downloadBytesPerSecond)
         case .upload: return rate(network?.uploadBytesPerSecond)
         }
@@ -98,6 +139,18 @@ enum ProcessPresentation {
 
     static func emptyReason(_ list: ProcessList?, sortedBy sort: ProcessSort) -> String {
         guard let list else { return Strings.noReading }
+        if sort == .gpu {
+            if list.gpuStatus.isLoading { return loadingText }
+            let reason: String
+            if list.gpuStatus.isAvailable {
+                reason = Strings.pick("No measured GPU process activity in this sample", "本次采样没有可用的 GPU 进程活动")
+            } else if list.gpuStatus.reason?.contains("identity cache reached") == true {
+                reason = Strings.pick("GPU identity tracking reached its limit. Restart Ftop to retry.", "GPU 进程身份记录已达到上限，请重启 Ftop 后重试。")
+            } else {
+                reason = Strings.pick("Per-process GPU activity is unavailable", "当前无法读取逐进程 GPU 活动")
+            }
+            return reason + "\n" + gpuScope
+        }
         if sort.isNetwork {
             if list.networkStatus.isLoading { return loadingText }
             if list.networkStatus == .notCollected { return Strings.noReading }

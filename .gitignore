@@ -20,3 +20,6 @@
 /.claude/worktrees/
 .build/
 build/
+
+# Built app bundles belong in Release assets
+*.app/
