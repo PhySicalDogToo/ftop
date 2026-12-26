@@ -1,0 +1,2 @@
+"NSLocationUsageDescription" = "ftop uses location permission to read the current Wi-Fi name so it can apply your Wi-Fi DNS rules and automatically enable Hotspot Uplink Shaper on networks you choose.";
+"NSLocationWhenInUseUsageDescription" = "ftop uses location permission to read the current Wi-Fi name so it can apply your Wi-Fi DNS rules and automatically enable Hotspot Uplink Shaper on networks you choose.";

@@ -43,6 +43,84 @@ private let demoFrameCount = ProcessInfo.processInfo.environment["FTOP_DEMO_FRAM
 
 @MainActor
 @Suite struct RenderTests {
+    @Test(.enabled(if: renderDirectory != nil))
+    func writeShaperReferences() throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        NSApp.finishLaunching()
+        let previous = Strings.language
+        defer { Strings.language = previous }
+        let directory = URL(fileURLWithPath: renderDirectory!)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func capture(_ view: NSView, name: String) throws {
+            view.window?.layoutIfNeeded()
+            view.displayIfNeeded()
+            let bitmap = try #require(sharpBitmap(for: view))
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: directory.appending(path: name + ".png"))
+            #expect(view.window?.isVisible == false)
+        }
+        for dark in [false, true] {
+            let tone = dark ? "dark" : "light"
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for language in [Language.en, .zh] {
+                Strings.language = language
+                let face = ControlPanel.picture(.init(config: Config(), shaper: UplinkShaperUITests.active), expanded: true)
+                let window = NSWindow(contentRect: face.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = appearance
+                let background = NSView(frame: face.frame)
+                background.wantsLayer = true
+                window.contentView = background
+                background.addSubview(face)
+                background.effectiveAppearance.performAsCurrentDrawingAppearance { background.layer?.backgroundColor = PanelStyle.controlColor.cgColor }
+                try capture(background, name: "control-\(language.rawValue)-\(tone)")
+                for status: UplinkShaperStatus in [.init(configuredLimitMbps: 10), UplinkShaperUITests.active] {
+                    let popover = ShaperRatePopover()
+                    popover.appearance = appearance
+                    popover.prepare(
+                        status, targetSSID: status.matchedSSID, anchor: CGRect(x: 400, y: 300, width: 40, height: 20),
+                        visibleFrame: CGRect(x: 0, y: 0, width: 800, height: 600))
+                    try capture(popover.face, name: "rate-popover-\(language.rawValue)-\(tone)-\(status.phase.rawValue)")
+                }
+                for width in [380.0, 520] {
+                    let samples: [(String, UplinkShaperStatus, UplinkShaperBiometricGrantStatus)] = [
+                        ("off", .init(), .notInstalled), ("active", UplinkShaperUITests.active, .ready),
+                        ("authorizationCancelled", .init(phase: .authorizationCancelled), .ready),
+                        ("needsUpdate", .init(), .needsUpdate), ("unavailable", .init(), .unavailable),
+                    ]
+                    for (label, status, grant) in samples {
+                        let panel = UplinkShaperPanel()
+                        let form = panel.content
+                        form.window?.appearance = appearance
+                        panel.prepare(configuration: label == "off" ? .defaults : UplinkShaperUITests.configuration, status: status, grantStatus: grant)
+                        form.window?.setContentSize(form.fittedSize(width: width))
+                        try capture(form, name: "shaper-\(language.rawValue)-\(tone)-\(label)-\(Int(width))")
+                    }
+                }
+            }
+            for (label, width, height) in [
+                ("micro", 96.0, 32.0), ("plain", 400, 30), ("rich", 1400, 30), ("vertical", 105, 360),
+                ("small", 270, 195), ("narrow", 250, 434), ("tall", 258, 650), ("compact", 480, 260),
+                ("full", 300, 420), ("wide", 1000, 435), ("large", 1400, 800), ("detailed", 620, 630),
+            ] {
+                let model = FitSweepTests.model(MachineShape(groups: [2, 4, 6]), ModuleID.allCases)
+                var config = model.config
+                config.motion = false
+                model.apply(config)
+                let choice =
+                    label == "detailed"
+                    ? LayoutChoice(candidate: LayoutCandidate(tier: .detailed, processCount: 7), scale: 1.1)
+                    : model.choice(for: CGSize(width: width, height: height))
+                model.setChoice(choice)
+                for status: UplinkShaperStatus in [.init(configuredLimitMbps: 10), UplinkShaperUITests.active] {
+                    model.setShaper(status)
+                    let name = "panel-\(label)-\(tone)-\(status.phase.rawValue).png"
+                    try ColumnsAndStripPowerRenderTests.write(model, dark: dark, to: directory.appending(path: name))
+                }
+            }
+        }
+    }
+
     static let sizes: [(Double, Double)] = [
         (96, 32), (400, 30), (760, 30), (90, 330), (270, 150), (250, 434), (258, 434), (258, 650), (300, 420), (300, 640), (445, 820), (480, 260), (660, 230), (860, 820),
         (1000, 435), (1049, 500), (1400, 800), (1700, 1000), (700, 1000),

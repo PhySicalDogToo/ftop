@@ -98,6 +98,18 @@ import Testing
         #expect(try Config.decode(JSONEncoder().encode(config)) == config)
     }
 
+    @Test func legacySettingsShowShaperWithoutEnablingTrafficChanges() throws {
+        var config = try Config.decode(Data(#"{ hidden: ["gpu"] }"#.utf8))
+        #expect(config.shown.contains(.shaper))
+        #expect(Config.optional.contains(.shaper))
+        #expect(!UplinkShaperConfiguration.defaults.autoRulesEnabled)
+        #expect(config.setShown(.shaper, false).key == "hidden")
+        #expect(config.hidden == [.gpu, .shaper])
+        #expect(try Config.decode(JSONEncoder().encode(config)) == config)
+        _ = config.setShown(.shaper, true)
+        #expect(config.hidden == [.gpu])
+    }
+
     @Test func dnsDisplayDefaultsOnAndCanBeHiddenWithoutChangingOtherModules() throws {
         var config = try Config.decode(Data(#"{ hidden: ["gpu"] }"#.utf8))
         #expect(config.shown.contains(.dns))

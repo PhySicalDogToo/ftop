@@ -9,6 +9,7 @@ public final class PanelModel {
     public private(set) var config = Config()
     public private(set) var snapshot: Snapshot?
     public private(set) var dns = DNSState()
+    public private(set) var shaper = UplinkShaperStatus()
     public private(set) var machine = MachineShape()
     public private(set) var choice = PanelModel.firstChoice
     public var motionAllowed = true
@@ -34,6 +35,12 @@ public final class PanelModel {
         guard dns != state else { return }
         dns = state
         render()
+    }
+
+    public func setShaper(_ status: UplinkShaperStatus) {
+        guard shaper != status else { return }
+        shaper = status
+        if config.shown.contains(.shaper) { render() }
     }
 
     // MARK: Inputs
@@ -140,6 +147,7 @@ public final class PanelModel {
         builder.processSort = config.processSort
         builder.showsColumns = config.columns
         builder.dns = live ? dns : DNSState()
+        if live { builder.shaper = shaper }
         return builder
     }
 
@@ -174,7 +182,7 @@ public final class PanelModel {
         var natural = self.size(of: choice)
         for _ in 0..<4 {
             let ratio = min(size.width / max(1, natural.width), size.height / max(1, natural.height))
-            guard ratio < 0.999, choice.scale > LayoutLadder.minimumMicroScale else { break }
+            guard ratio < 1, choice.scale > LayoutLadder.minimumMicroScale else { break }
             choice.scale = max(LayoutLadder.minimumMicroScale, min(choice.scale - 1 / steps, (choice.scale * ratio * steps).rounded(.down) / steps))
             natural = self.size(of: choice)
         }

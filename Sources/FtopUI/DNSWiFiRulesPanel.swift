@@ -5,9 +5,10 @@ import FtopCore
 /// supplies permission requests, persistence, and verified system transactions.
 @MainActor
 public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
-    public typealias SaveHandler = @MainActor (
-        DNSWiFiRulesConfiguration
-    ) async throws -> DNSWiFiRulesConfiguration
+    public typealias SaveHandler =
+        @MainActor (
+            DNSWiFiRulesConfiguration
+        ) async throws -> DNSWiFiRulesConfiguration
     public typealias Action = @MainActor () async throws -> Void
 
     public var onSaveConfiguration: SaveHandler?

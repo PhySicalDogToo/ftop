@@ -266,7 +266,7 @@ private let columnsPowerRenderDirectory = ProcessInfo.processInfo.environment["F
         }
     }
 
-    private static func write(_ model: PanelModel, dark: Bool, to destination: URL) throws {
+    static func write(_ model: PanelModel, dark: Bool, to destination: URL) throws {
         let frame = CGRect(origin: .zero, size: model.hugSize)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

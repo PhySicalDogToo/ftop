@@ -21,7 +21,7 @@ import Testing
                 let discs = targets.filter { $0.discFrame != nil }
                 #expect(discs.count == Config.optional.count + 6 + PaletteID.allCases.count + 1)
                 #expect(Set(discs.map(\.item)).isSuperset(of: Config.optional.map { .module($0) }))
-                #expect(targets.count == discs.count + (expanded ? 8 : 0))
+                #expect(targets.count == discs.count + (expanded ? 9 : 0))
                 for target in targets {
                     let label = "\(language) expanded=\(expanded) \(target.item)"
                     #expect(face.bounds.contains(target.hitFrame), "\(label): hit area leaves the control block")
@@ -47,6 +47,22 @@ import Testing
                 #expect(lastModule.discFrame?.width == PanelStyle.controlDisc)
             }
         }
+    }
+
+    @Test func shaperVisibilityAndSettingsAreSeparateActions() throws {
+        let face = ControlFace(state: .init(config: Config()))
+        var changes: [String] = []
+        var actions: [ControlFace.Action] = []
+        face.onChange = { _, key, _ in changes.append(key) }
+        face.onAction = { actions.append($0) }
+        #expect(!face.targetLayout.contains { $0.item == .shaper })
+        face.expand()
+        for item in [ControlFace.Item.module(.shaper), .shaper] {
+            let rect = try #require(face.targetLayout.first { $0.item == item }?.hitFrame)
+            #expect(face.activate(at: CGPoint(x: rect.midX, y: rect.midY)))
+        }
+        #expect(changes == ["hidden"])
+        #expect(actions == [.configureShaper])
     }
 
     @Test func columnDiscChangesOnlyColumnRenderingAndPublishesPersistentKey() throws {

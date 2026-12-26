@@ -4,6 +4,15 @@ import Testing
 @testable import FtopCore
 @testable import FtopUI
 
+extension ClickAction {
+    var isShaperControl: Bool {
+        switch self {
+        case .shaperToggle, .shaperRate, .shaperSlider: true
+        default: false
+        }
+    }
+}
+
 /// The product's main promise: at every window size the chosen layout fits completely,
 /// and inside it nothing is cut off or drawn over something else.
 @MainActor
@@ -16,6 +25,7 @@ import Testing
     static let moduleSets: [[ModuleID]] = [
         ModuleID.stacked + ModuleID.added, ModuleID.stacked, ModuleID.stacked + [.gpu], ModuleID.stacked + [.power], [.cpu, .memory, .network, .gpu, .power],
         [.cpu, .memory, .network], [.memory, .processes, .gpu, .power], [.processes, .cpu], [.cpu, .dns], [.cpu, .memory, .dns],
+        [.cpu, .memory, .processes, .shaper], ModuleID.stacked + [.gpu, .power, .dns],
     ]
 
     static func model(_ machine: MachineShape, _ modules: [ModuleID], language: Language = .zh) -> PanelModel {
@@ -34,6 +44,7 @@ import Testing
         var builder = SceneBuilder(snapshot: snapshot, machine: model.machine, modules: model.config.shown, style: model.style(scale: choice.scale))
         builder.showsColumns = model.config.columns
         builder.dns = model.dns
+        builder.shaper = model.shaper
         return builder.build(choice)
     }
 
@@ -44,6 +55,32 @@ import Testing
             // Glyph boxes include room for descenders that these strings may not use; check the inked width and the baseline.
             #expect(item.x >= bounds.minX && item.x + item.width <= bounds.maxX, "\(label): text '\(item.string)' leaves the panel sideways")
             #expect(item.baseline <= bounds.maxY && item.frame.minY >= bounds.minY - 3, "\(label): text '\(item.string)' leaves the panel vertically")
+        }
+        for (index, region) in scene.clicks.enumerated() where region.action.isShaperControl {
+            let rect = region.rect
+            // Column composition adds fractional offsets. Allow only floating-point noise at shared edges.
+            let inside = rect.insetBy(dx: 0.0001, dy: 0.0001)
+            if rect.isEmpty || !bounds.contains(rect) { Issue.record("\(label) shaper leaves the panel: \(region)") }
+            for (otherIndex, other) in scene.clicks.enumerated() where otherIndex != index && inside.intersects(other.rect) {
+                Issue.record("\(label) shaper hit areas overlap: \(region), \(other)")
+            }
+            for shape in scene.shapes where inside.intersects(shape.rect) {
+                switch (region.action, shape.kind) {
+                case (.shaperToggle, .toggle(.shaper, _, _)), (.shaperSlider, .slider): break
+                default: Issue.record("\(label) shaper overlaps \(shape)")
+                }
+            }
+            if case .shaperSlider(let track) = region.action {
+                if !rect.contains(track) || track.isEmpty { Issue.record("\(label) bad slider track: \(region)") }
+            }
+            for item in scene.texts where inside.intersects(item.frame) {
+                if region.action != .shaperRate || !rect.insetBy(dx: -0.0001, dy: -3).contains(item.frame) {
+                    Issue.record("\(label) text '\(item.string)' overlaps \(region)")
+                }
+            }
+            for area in [scene.bars?.rect, scene.gpuBar?.rect, scene.processes?.rect].compactMap({ $0 }) where inside.intersects(area) {
+                Issue.record("\(label) shaper overlaps columns or processes")
+            }
         }
         for shape in scene.shapes { #expect(bounds.contains(shape.rect), "\(label): a shape leaves the panel") }
         if let bars = scene.bars { #expect(bounds.contains(bars.rect), "\(label): the core columns leave the panel") }

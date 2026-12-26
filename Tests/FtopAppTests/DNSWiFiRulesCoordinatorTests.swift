@@ -1,17 +1,136 @@
+import AppKit
 import Foundation
 import FtopCore
 import Testing
 
 @testable import FtopApp
 @testable import FtopSensors
+@testable import FtopUI
 
 @MainActor
 @Suite struct DNSWiFiRulesCoordinatorTests {
+    enum PassiveSave: CaseIterable {
+        case unchanged, roam, permissionGranted, turnOffDuringRoam, cancelledDuringRoam, locationDisabled
+    }
+
+    @Test(arguments: PassiveSave.allCases)
+    func passiveEditorRereadsWiFiAfterSaveWithoutAnotherEvent(_ scenario: PassiveSave) async throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let domain = "dev.ftop.tests.passive-save.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = DNSWiFiRulesStore(defaults: defaults)
+        if scenario == .turnOffDuringRoam {
+            // Already matches the fixture, so starting it requires no authorization.
+            try store.save(.init(enabled: true, defaultMode: .custom(["9.9.9.9"])))
+        }
+        let monitor = MonitorFixture()
+        if scenario == .permissionGranted { monitor.permission = .notDetermined }
+        let source = WiFiEventSource(monitor)
+        let network = NetworkFixture()
+        let runtime = RuntimeFixture(network: network)
+        let coordinator = DNSWiFiRulesCoordinator(
+            runtime: runtime, wifi: source.observer(), store: store, interaction: InteractionFixture(),
+            readWiFi: { $0 == .authorized ? network.read($0) : .init(permission: $0) }, readDNS: { network.dns() }, debounce: .zero)
+        coordinator.start()
+        coordinator.editorVisibilityChanged(true)
+        defer {
+            coordinator.editorVisibilityChanged(false)
+            coordinator.shutdown()
+        }
+        if scenario == .permissionGranted {
+            try await coordinator.requestWiFiAccess()
+            #expect(monitor.accessRequestCount == 1)
+        } else {
+            try await eventually { !coordinator.isBusy && coordinator.status.ssid == "Hotspot" }
+        }
+        let view = DNSWiFiRulesPanel()
+        view.prepare(configuration: try store.load(), status: coordinator.status)
+        #expect(!view.isShown && view.content.useCurrent.isEnabled == (scenario != .permissionGranted))
+
+        let midSave = scenario != .unchanged
+        if midSave { await runtime.holdNextPause() }
+        let saving = Task { try await coordinator.save(.defaults) }
+        if midSave {
+            try await eventually { await runtime.pauseIsHeld }
+            switch scenario {
+            case .permissionGranted: monitor.permission = .authorized
+            case .locationDisabled: monitor.servicesEnabled = false
+            case .roam, .turnOffDuringRoam, .cancelledDuringRoam:
+                network.select("Office", service: "office-service", address: "192.0.2.53")
+            case .unchanged: break
+            }
+            monitor.onChange?()
+            if scenario == .cancelledDuringRoam { saving.cancel() }
+            await runtime.finishPause()
+        }
+        if scenario == .cancelledDuringRoam {
+            await #expect(throws: CancellationError.self) { try await saving.value }
+        } else {
+            _ = try await saving.value
+        }
+        let expected: String? =
+            switch scenario {
+            case .unchanged, .permissionGranted: "Hotspot"
+            case .roam, .turnOffDuringRoam, .cancelledDuringRoam: "Office"
+            case .locationDisabled: nil
+            }
+        let phase: DNSWiFiRulesStatus.Phase = scenario == .locationDisabled ? .locationServicesDisabled : .off
+        try await eventually { coordinator.status.ssid == expected && coordinator.status.phase == phase }
+        view.refresh(configuration: .defaults, status: coordinator.status, palette: .sea)
+        #expect(!view.isShown && view.content.useCurrent.isEnabled == (expected != nil))
+        #expect(coordinator.status.ssid == expected && coordinator.status.phase == phase)
+        #expect(monitor.startCount == 1 && monitor.stopCount == 0)
+        #expect(await runtime.authorizationCount == 0)
+        #expect(await runtime.writes.isEmpty)
+    }
+
+    @Test func disabledEditorReceivesSharedLocationCallbackWithoutWritingDNS() async throws {
+        let domain = "dev.ftop.tests.passive-ssid.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let monitor = MonitorFixture()
+        monitor.permission = .notDetermined
+        let source = WiFiEventSource(monitor)
+        let network = NetworkFixture()
+        let runtime = RuntimeFixture(network: network)
+        let coordinator = DNSWiFiRulesCoordinator(
+            runtime: runtime, wifi: source.observer(), store: DNSWiFiRulesStore(defaults: defaults), interaction: InteractionFixture(),
+            readWiFi: { $0 == .authorized ? network.read($0) : .init(permission: $0) }, readDNS: { network.dns() }, debounce: .zero)
+        coordinator.start()
+        defer { coordinator.shutdown() }
+        #expect(monitor.startCount == 0)
+        coordinator.editorVisibilityChanged(true)
+        try await coordinator.requestWiFiAccess()
+        #expect(monitor.startCount == 1 && monitor.accessRequestCount == 1)
+        monitor.permission = .authorized
+        monitor.onChange?()
+        try await eventually { coordinator.status.ssid == "Hotspot" }
+        #expect(coordinator.status.phase == .off)
+        #expect(await runtime.authorizationCount == 0)
+        #expect(await runtime.writes.isEmpty)
+        coordinator.editorVisibilityChanged(false)
+        #expect(monitor.stopCount == 1)
+    }
+
+    @Test func hiddenStartDefersLocationAndDNSAuthorization() async throws {
+        for permission: DNSWiFiPermission in [.authorized, .notDetermined] {
+            let fixture = try Fixture(permission: permission)
+            defer { fixture.close() }
+            fixture.coordinator.start(interactive: false)
+            try await eventually { !fixture.coordinator.isBusy }
+            #expect(fixture.monitor.accessRequestCount == 0 && fixture.monitor.settingsOpenCount == 0)
+            #expect(await fixture.runtime.authorizationCount == 0)
+            #expect(await fixture.runtime.writes.isEmpty)
+        }
+    }
+
     @Test func authorizationDiscardsHotspotRuleAndEveryOldServiceField() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let coordinator = fixture.coordinator
-        coordinator.start()
+        coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         #expect(coordinator.status.ssid == "Hotspot")
 
@@ -38,7 +157,7 @@ import Testing
     @Test func dnsChangedDuringAuthorizationBecomesTheNewBaseline() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         // Same association, different DNS: the tentative policy must not treat
         // this pre-write change as an external modification after our write.
@@ -56,7 +175,7 @@ import Testing
     @Test func freshRuleAlreadySatisfiedSkipsWriteAfterAuthorization() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.network.select("Office", service: "new-service", address: nil)
         await fixture.runtime.finishAuthorization()
@@ -71,7 +190,7 @@ import Testing
     @Test func serviceChangedOnSameSSIDDuringAuthorizationUsesFreshTarget() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.network.select("Hotspot", service: "replacement-service", address: "9.9.9.9")
         await fixture.runtime.finishAuthorization()
@@ -88,7 +207,7 @@ import Testing
     @Test func serviceReadyLaterRecoversOnNativeHintWithoutAnotherAuthorization() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.network.select("Office", service: "office-service", address: "8.8.8.8")
         fixture.network.ready = false
@@ -172,7 +291,7 @@ import Testing
         let fixture = try Fixture()
         defer { fixture.close() }
         fixture.network.ready = false
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { !fixture.coordinator.isBusy }
         #expect(fixture.coordinator.status.phase == .waiting)
         #expect(await fixture.runtime.authorizationCount == 0)
@@ -189,7 +308,7 @@ import Testing
         let fixture = try Fixture()
         defer { fixture.close() }
         await fixture.runtime.failApply()
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization()
         try await eventually { !fixture.coordinator.isBusy }
@@ -203,7 +322,7 @@ import Testing
     @Test func authorizationDeclinedDoesNotPromptAgainOnDuplicateEvents() async throws {
         for code in [DNSChangeError.Code.authorizationCancelled, .permissionDenied] {
             let fixture = try Fixture()
-            fixture.coordinator.start()
+            fixture.coordinator.start(interactive: true)
             try await eventually { await fixture.runtime.authorizationCount == 1 }
             for _ in 0..<3 { fixture.monitor.onChange?() }
             await fixture.runtime.finishAuthorization(error: DNSChangeError(code: code, message: "Fixture declined"))
@@ -222,7 +341,7 @@ import Testing
     @Test func shutdownDuringAuthorizationCannotResumeOrWrite() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.coordinator.shutdown()
         let previous = fixture.coordinator.status
@@ -270,7 +389,7 @@ import Testing
     @Test func reassertsFiveExternalChangesThenKeepsSixthUntilNewConnection() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization()
         try await eventually { !fixture.coordinator.isBusy }
@@ -307,7 +426,7 @@ import Testing
     @Test func sparseExternalChangesReassertWithoutPausingAndMetadataDoesNotWrite() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization()
         try await eventually { !fixture.coordinator.isBusy }
@@ -330,7 +449,7 @@ import Testing
     @Test func explicitSaveRestartsReassertionsAfterTheLimit() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization()
         try await eventually { !fixture.coordinator.isBusy }
@@ -543,7 +662,7 @@ import Testing
         let fixture = try Fixture()
         defer { fixture.close() }
         fixture.interaction.setReady(false)
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { !fixture.coordinator.isBusy }
         #expect(fixture.coordinator.status.phase == .waitingForAuthorizationInteraction)
         #expect(fixture.coordinator.status.ssid == "Hotspot")
@@ -562,7 +681,7 @@ import Testing
     @Test func sleepDuringAuthorizationInvalidatesGrantUntilUnlockAndFreshRule() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.interaction.setReady(false)
         fixture.network.select("Office", service: "office-service", address: "8.8.8.8")
@@ -592,7 +711,7 @@ import Testing
     @Test func deniedAuthorizationRetriesOnceInNewInteractiveEpisode() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization(
             error: DNSChangeError(
@@ -620,7 +739,7 @@ import Testing
     @Test func authorizationFailureCannotHideAlreadyMatchingDNS() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization(error: DNSChangeError(code: .permissionDenied, message: "Fixture denied"))
         try await eventually { !fixture.coordinator.isBusy }
@@ -636,7 +755,7 @@ import Testing
     @Test func explicitCancellationSurvivesWakeAndUnlockUntilManualSave() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization(error: DNSChangeError(code: .authorizationCancelled, message: "Fixture cancelled"))
         try await eventually { !fixture.coordinator.isBusy }
@@ -664,7 +783,7 @@ import Testing
         defer { fixture.close() }
         fixture.interaction.setReady(false)
         fixture.network.ready = false
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { !fixture.coordinator.isBusy }
         fixture.interaction.setReady(true)
         try await eventually { !fixture.coordinator.isBusy }
@@ -682,7 +801,7 @@ import Testing
     @Test func matchingDNSAfterCancellationShowsTruthWithoutRestoringAutomaticWrites() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization(error: DNSChangeError(code: .authorizationCancelled, message: "Cancelled"))
         try await eventually { !fixture.coordinator.isBusy }
@@ -702,7 +821,7 @@ import Testing
     @Test func cancellationDuringLockMustNotBeTreatedAsTemporaryDenial() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         fixture.interaction.setReady(false)
         await fixture.runtime.finishAuthorization(error: DNSChangeError(code: .authorizationCancelled, message: "Cancelled while locked"))
@@ -717,7 +836,7 @@ import Testing
     @Test func uncertainAuthorizationErrorRemainsBlockedAcrossUnlock() async throws {
         for persistence in [DNSChangeError.Persistence.saved, .unknown] {
             let fixture = try Fixture()
-            fixture.coordinator.start()
+            fixture.coordinator.start(interactive: true)
             try await eventually { await fixture.runtime.authorizationCount == 1 }
             fixture.interaction.setReady(false)
             await fixture.runtime.finishAuthorization(
@@ -786,7 +905,7 @@ import Testing
         let fixture = try Fixture()
         defer { fixture.close() }
         await fixture.runtime.holdNextPause()
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.pauseIsHeld }
         fixture.interaction.setReady(false)
         await fixture.runtime.finishPause()
@@ -823,7 +942,7 @@ import Testing
     }
 
     private func startAuthorized(_ fixture: Fixture) async throws {
-        fixture.coordinator.start()
+        fixture.coordinator.start(interactive: true)
         try await eventually { await fixture.runtime.authorizationCount == 1 }
         await fixture.runtime.finishAuthorization()
         try await eventually { !fixture.coordinator.isBusy }
@@ -886,10 +1005,11 @@ private final class MonitorFixture: DNSWiFiRulesMonitoring {
     var servicesEnabled = true
     var onChange: (() -> Void)?
     var startCount = 0
+    var stopCount = 0
     var accessRequestCount = 0
     var settingsOpenCount = 0
     func start() { startCount += 1 }
-    func stop() {}
+    func stop() { stopCount += 1 }
     func requestAccess() { accessRequestCount += 1 }
     func checkPermission() async -> DNSWiFiPermission {
         servicesEnabled ? permission : .locationServicesDisabled

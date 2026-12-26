@@ -26,6 +26,8 @@ public struct ShapeItem: Hashable, Sendable {
         case badge(glyph: Glyph, tint: Paint)
         /// A badge that is a switch: filled with `paint` while it is on.
         case toggle(glyph: Glyph, on: Bool, paint: Paint)
+        /// The shape includes the thumb's travel and its full-height hit area.
+        case slider(fraction: Double, active: Bool, paint: Paint)
     }
 
     public struct Segment: Hashable, Sendable {
@@ -119,6 +121,9 @@ public struct ProcessRowsItem: Equatable, Sendable {
 
 public enum ClickAction: Hashable, Sendable {
     case sort(ProcessSort)
+    case shaperToggle, shaperRate
+    /// Track endpoints, in the same coordinates as the containing Scene.
+    case shaperSlider(CGRect)
     /// A row of the process list, by its key.
     case process(String)
 }
@@ -176,6 +181,9 @@ public struct Scene: Equatable, Sendable {
         }
         clicks += other.clicks.map {
             var item = $0
+            if case .shaperSlider(let track) = item.action {
+                item.action = .shaperSlider(track.offsetBy(dx: origin.x, dy: origin.y))
+            }
             item.rect = item.rect.offsetBy(dx: origin.x, dy: origin.y)
             return item
         }

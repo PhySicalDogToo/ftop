@@ -85,7 +85,46 @@ public struct PanelStyle: Equatable, Sendable {
     /// Stable room in strips; addresses never set the window's natural width.
     var dnsStripWidth: CGFloat { points(150) }
     var dnsMinimumWidth: CGFloat { points(150) }
+    @MainActor var dnsCompactAddressWidth: CGFloat { badge + badgeGap + Typesetter.width("888…", bodyStrong) }
     var dnsCountAddressRoom: CGFloat { points(70) }
+
+    /// Tabular digits keep every legal limit inside the same badge hit target.
+    @MainActor var shaperValueWidth: CGFloat {
+        max(Typesetter.width("1000M", bodyStrong), Typesetter.width("88.8M", bodyStrong), Typesetter.width("Auto", bodyStrong))
+    }
+    @MainActor var shaperWidth: CGFloat { badge + badgeGap + shaperValueWidth }
+    // Smaller than the natural DNS + badge pair, so stretching a column
+    // cannot add a second row after the window's height has been chosen.
+    var shaperInlineMinWidth: CGFloat { points(170) }
+    var shaperTrackHeight: CGFloat { points(4.5) }
+    var shaperThumbDiameter: CGFloat { points(11) }
+    var shaperThumbEdge: CGFloat { points(1) }
+    func shaperTrack(in rect: CGRect) -> CGRect {
+        rect.insetBy(dx: badgeGap, dy: (rect.height - shaperTrackHeight) / 2)
+    }
+    static let shaperThumbColor = nsDynamic(light: 0xFFFFFF, dark: 0xF3F4F6)
+    static let rateCardWidth: CGFloat = 244
+    static let rateCardCorner: CGFloat = 16
+    static let rateCardInset: CGFloat = 14
+    static let rateCardGap: CGFloat = 9
+    static let rateCardButtonGap: CGFloat = 6
+    static let rateCardAnchorGap: CGFloat = 7
+    static let rateCardTitleSize: CGFloat = 17
+    static let rateCardLabelSize: CGFloat = 11.5
+    static let rateCardPresetSize: CGFloat = 12
+    static let rateCardFieldSize: CGFloat = 13
+    static let rateCardStatusDot: CGFloat = 7
+    static let rateCardButtonCorner: CGFloat = 8
+    static let rateCardUnitWidth: CGFloat = 34
+    static let rateCardFieldGap: CGFloat = 5
+    static let rateCardPresetHeight: CGFloat = 26
+    static let rateCardFieldWidth: CGFloat = 82
+    static let rateCardTitleHeight: CGFloat = 23
+    static let rateCardSliderHeight: CGFloat = 20
+    static let rateCardFieldHeight: CGFloat = 24
+    static let rateCardClear = NSColor.clear
+    static let rateCardBackground = nsDynamic(light: 0xFFFFFF, dark: 0x242730, lightAlpha: 0.56, darkAlpha: 0.64)
+    static let dragThreshold: CGFloat = 3
 
     static let chipMaxWidth: CGFloat = 480
     static let chipPaddingX: CGFloat = 8
@@ -208,6 +247,16 @@ public struct PanelStyle: Equatable, Sendable {
     static let dnsRulesProgressSize: CGFloat = 16
     static let dnsRulesStatusDot: CGFloat = 10
     static let utilityBackgroundColor = NSColor.windowBackgroundColor
+
+    static let shaperNumberWidth: CGFloat = 62
+    static let shaperInterfaceWidth: CGFloat = 100
+    static let shaperPanelHeight: CGFloat = 810
+    static let shaperPresetSize: CGFloat = 11
+    static let shaperRowHeight: CGFloat = 24
+    static let shaperInset: CGFloat = 16
+    static let shaperRowGap: CGFloat = 7
+    static let shaperCardGap: CGFloat = 10
+    static let shaperCardInset: CGFloat = 12
 
     // Process rows: how they move.
     /// A row under a press shrinks to this and springs back when let go.

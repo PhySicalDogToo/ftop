@@ -17,11 +17,12 @@ let package = Package(
         .executableTarget(name: "FtopApp", dependencies: ["FtopCore", "FtopSensors", "FtopUI"]),
         .executableTarget(name: "ftop", dependencies: ["FtopCore", "FtopSensors"]),
         .executableTarget(name: "ftop-helper"),
+        .executableTarget(name: "ftop-shaper-worker", dependencies: ["FtopSensors"]),
         .testTarget(name: "CFtopSysTests", dependencies: ["CFtopSys"]),
         .testTarget(name: "FtopCoreTests", dependencies: ["FtopCore"]),
         .testTarget(name: "FtopSensorsTests", dependencies: ["FtopCore", "FtopSensors"]),
         .testTarget(name: "FtopUITests", dependencies: ["FtopCore", "FtopUI"]),
-        .testTarget(name: "FtopAppTests", dependencies: ["FtopApp", "FtopCore", "FtopSensors"]),
+        .testTarget(name: "FtopAppTests", dependencies: ["FtopApp", "FtopCore", "FtopSensors", "FtopUI"]),
     ],
     swiftLanguageModes: [.v6]
 )

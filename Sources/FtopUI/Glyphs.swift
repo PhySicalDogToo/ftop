@@ -2,7 +2,7 @@ import AppKit
 
 /// The small picture inside a badge. Each reading has one, and it is the same picture at every window size.
 public enum Glyph: Hashable, Sendable {
-    case cpu, gpu, memory, temperature, download, upload, dns, adapter, machine, power
+    case cpu, gpu, memory, temperature, download, upload, dns, shaper, adapter, machine, power
     /// A process that belongs to no app.
     case process
 
@@ -17,7 +17,7 @@ public enum Glyph: Hashable, Sendable {
         case .adapter: "powerplug"
         case .machine: "laptopcomputer"
         case .power: "bolt.fill"
-        case .cpu, .memory, .temperature, .dns, .process: nil
+        case .cpu, .memory, .temperature, .dns, .shaper, .process: nil
         }
     }
 }
@@ -60,7 +60,7 @@ enum GlyphArt {
         switch glyph {
         case .cpu: return (12 + PanelStyle.glyphLine) * unit
         case .memory: return (11 + PanelStyle.glyphLine) * unit
-        case .dns: return (10.5 + PanelStyle.glyphLine) * unit
+        case .dns, .shaper: return (10.5 + PanelStyle.glyphLine) * unit
         default: return side
         }
     }
@@ -148,6 +148,12 @@ enum GlyphArt {
                 line(offset, 5, offset, 3)
                 line(offset, 11, offset, 13)
             }
+        case .shaper:
+            // Upload arrow approaching a ceiling.
+            line(2.75, 2.5, 13.25, 2.5)
+            line(8, 5.5, 8, 14)
+            line(4, 9.5, 8, 5.5)
+            line(8, 5.5, 12, 9.5)
         case .dns:
             // Three address endpoints feed one resolver. Tiny closed strokes
             // make solid dots; the resolver keeps an open center at badge size.

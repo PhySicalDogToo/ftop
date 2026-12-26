@@ -1,0 +1,2 @@
+"NSLocationUsageDescription" = "ftop 使用定位权限读取当前 Wi-Fi 名称，以便在你选择的网络上应用 Wi-Fi DNS 规则并自动启用热点防断网。";
+"NSLocationWhenInUseUsageDescription" = "ftop 使用定位权限读取当前 Wi-Fi 名称，以便在你选择的网络上应用 Wi-Fi DNS 规则并自动启用热点防断网。";

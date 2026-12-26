@@ -19,11 +19,12 @@ public final class ControlPanel: NSObject {
         public var updateAction: String
         /// A read-only system snapshot supplied by the app for the DNS-rule tooltip.
         public var dns: DNSState
+        public var shaper: UplinkShaperStatus
 
         public init(
             config: Config, panelVisible: Bool = true,
             unreadable: Set<ModuleID> = [], updateStatus: String = "",
-            updateAction: String = "", dns: DNSState = DNSState()
+            updateAction: String = "", dns: DNSState = DNSState(), shaper: UplinkShaperStatus = .init()
         ) {
             self.config = config
             self.panelVisible = panelVisible
@@ -31,6 +32,7 @@ public final class ControlPanel: NSObject {
             self.updateStatus = updateStatus
             self.updateAction = updateAction
             self.dns = dns
+            self.shaper = shaper
         }
     }
 
@@ -40,6 +42,7 @@ public final class ControlPanel: NSObject {
     public var onQuit: (() -> Void)?
     public var onOpenFile: (() -> Void)?
     public var onUpdate: (() -> Void)?
+    public var onConfigureShaper: (() -> Void)?
     /// Opens exact-name Wi-Fi rules; merely opening the surface is read-only.
     public var onConfigureDNSRules: (() -> Void)?
 
@@ -73,6 +76,9 @@ public final class ControlPanel: NSObject {
                 dismiss()
                 onOpenFile?()
             case .update: onUpdate?()
+            case .configureShaper:
+                dismiss()
+                onConfigureShaper?()
             case .configureDNSRules:
                 dismiss()
                 onConfigureDNSRules?()
@@ -84,7 +90,7 @@ public final class ControlPanel: NSObject {
     /// not with the layer's corners: the blur of what is behind the window is drawn by the
     /// system outside the layer, so rounding the layer leaves the window's square corners
     /// filled and its shadow square.
-    private static func mask(radius: CGFloat) -> NSImage {
+    static func mask(radius: CGFloat) -> NSImage {
         let side = radius * 2 + 1
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
@@ -191,6 +197,7 @@ public final class ControlPanel: NSObject {
         case .gpu: "GPU"
         case .power: Strings.pick("Power", "功耗")
         case .dns: "DNS"
+        case .shaper: Strings.pick("Shaper", "限速")
         }
     }
 
@@ -236,12 +243,12 @@ private final class ControlWindow: NSPanel {
 @MainActor
 final class ControlFace: NSView, NSViewToolTipOwner {
     enum Action: Equatable {
-        case togglePanel, quit, openFile, update, configureDNSRules
+        case togglePanel, quit, openFile, update, configureDNSRules, configureShaper
     }
 
     enum Item: Hashable {
         case module(ModuleID), floating, menuBar, motion, columns, panel, quit, palette(PaletteID), more
-        case shows, interval, rows, ranking, language, updates, dns, file
+        case shows, interval, rows, ranking, language, updates, dns, shaper, file
     }
 
     private final class Disc {
@@ -278,6 +285,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     private var hovered: Item?
     private var pressed: Item?
     private var tracking: NSTrackingArea?
+    private var shaperToolTipTag: NSView.ToolTipTag?
     private var dnsToolTipTag: NSView.ToolTipTag?
     private var columnsToolTipTag: NSView.ToolTipTag?
 
@@ -339,7 +347,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
 
     func targetItem(at point: CGPoint) -> Item? { item(at: point) }
 
-    private static let listed: [Item] = [.shows, .interval, .rows, .ranking, .language, .updates, .dns, .file]
+    private static let listed: [Item] = [.shows, .interval, .rows, .ranking, .language, .updates, .dns, .shaper, .file]
 
     /// The Wi-Fi DNS rules action is present only while More is expanded.
     var dnsRowFrame: CGRect? { rows.first(where: { $0.item == .dns })?.frame }
@@ -409,6 +417,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .language: Strings.pick("Language", "语言")
         case .updates: Strings.pick("Updates", "更新")
         case .dns: Strings.pick("Wi-Fi DNS rules", "Wi-Fi DNS 规则")
+        case .shaper: Strings.pick("Hotspot Shaper", "热点防断网")
         case .file: Strings.pick("Open settings file", "打开设置文件")
         }
     }
@@ -459,6 +468,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .ranking: ControlPanel.name(of: config.processSort) + "  ›"
         case .language: Self.name(of: config.language) + "  ›"
         case .updates: updatesValue + "  ›"
+        case .shaper: UplinkShaperPresentation.phase(state.shaper.phase) + "  ›"
         case .dns: Strings.pick("Open…", "打开…") + "  ›"
         case .file: "↗"
         default: ""
@@ -481,6 +491,10 @@ final class ControlFace: NSView, NSViewToolTipOwner {
 
     private func build() {
         guard let host = layer else { return }
+        if let shaperToolTipTag {
+            removeToolTip(shaperToolTipTag)
+            self.shaperToolTipTag = nil
+        }
         if let dnsToolTipTag {
             removeToolTip(dnsToolTipTag)
             self.dnsToolTipTag = nil
@@ -598,6 +612,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
                 row.value.frame.origin.x = inner.minX + titleWidth + 12
                 row.value.frame.size.width = inner.width - titleWidth - 12
                 rows.append(row)
+                if item == .shaper { shaperToolTipTag = addToolTip(row.frame, owner: self, userData: nil) }
                 if item == .dns {
                     dnsToolTipTag = addToolTip(
                         row.frame, owner: self, userData: nil)
@@ -626,6 +641,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
             switch item {
             case .module(.memory): GlyphArt.draw(.memory, in: box, color: black, context: context)
             case .module(.gpu): GlyphArt.draw(.gpu, in: box, color: black, context: context)
+            case .module(.shaper): GlyphArt.draw(.shaper, in: box, color: black, context: context)
             case .module(.dns): GlyphArt.draw(.dns, in: box, color: black, context: context)
             default:
                 guard let name = symbol(item) else { return }
@@ -714,6 +730,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         _ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
         point: NSPoint, userData data: UnsafeMutableRawPointer?
     ) -> String {
+        if tag == shaperToolTipTag { return UplinkShaperPresentation.summary(state.shaper) }
         if tag == dnsToolTipTag { return dnsTooltipText }
         if tag == columnsToolTipTag {
             return Strings.pick(
@@ -785,6 +802,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
             build()
             onResize?()
         case .file: onAction?(.openFile)
+        case .shaper: onAction?(.configureShaper)
         case .dns: onAction?(.configureDNSRules)
         case .shows: if config.menuBar { choose(item) }
         case .interval, .rows, .ranking, .language, .updates: choose(item)

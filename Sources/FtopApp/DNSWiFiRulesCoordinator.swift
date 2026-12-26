@@ -27,8 +27,15 @@ protocol DNSWiFiRulesMonitoring: AnyObject {
     func start()
     func stop()
     func requestAccess()
+    func requestStartupAccess()
     func checkPermission() async -> DNSWiFiPermission
     func openLocationSettings() async -> Bool
+}
+
+extension DNSWiFiRulesMonitoring {
+    func requestStartupAccess() {
+        if permission == .notDetermined { requestAccess() }
+    }
 }
 
 extension DNSWiFiMonitor: DNSWiFiRulesMonitoring {}
@@ -53,7 +60,7 @@ final class DNSWiFiRulesCoordinator {
     var palette: (() -> PaletteID)?
     var onDNSChanged: ((DNSState) -> Void)?
 
-    var isShown: Bool { panel?.isShown == true }
+    private(set) var isShown = false
     var isBusy: Bool {
         actions > 0 || evaluation != nil || panel?.isBusy == true
     }
@@ -80,12 +87,13 @@ final class DNSWiFiRulesCoordinator {
     private var stopped = false
     private var sessionInvalidated = false
     private var authorizationCancelled = false
+    private var hiddenStartupGeneration: UInt64?
     private var failedAuthorizationGeneration: UInt64?
     private var authorizationFailure: String?
 
     init(
         runtime: any DNSWiFiRulesRunning = DNSWiFiRulesRuntime(),
-        wifi: any DNSWiFiRulesMonitoring = DNSWiFiMonitor(),
+        wifi: any DNSWiFiRulesMonitoring = WiFiEventSource.shared.observer(),
         store: DNSWiFiRulesStore = DNSWiFiRulesStore(),
         interaction: any DNSAuthorizationInteractionMonitoring = DNSAuthorizationInteractionMonitor(),
         readWiFi: @escaping @Sendable (DNSWiFiPermission) -> DNSWiFiReading = DNSWiFiReader.read,
@@ -125,15 +133,23 @@ final class DNSWiFiRulesCoordinator {
         interaction.onChange = { [weak self] in self?.interactionChanged() }
     }
 
-    func start() {
+    func start(interactive: Bool = false) {
         stopped = false
+        if interactive, wifi.permission == .notDetermined {
+            Task { [weak self] in
+                guard let self, await wifi.checkPermission() == .notDetermined, !stopped else { return }
+                wifi.requestStartupAccess()
+            }
+        }
         guard configurationLoaded, rulesActive else {
-            wifi.stop()
+            if isShown { wifi.start() } else { wifi.stop() }
             interaction.stop()
             refreshPassive()
             return
         }
         interaction.start()
+        // A hidden restart must wait for the next interactive episode or an explicit action.
+        hiddenStartupGeneration = interactive ? nil : interaction.snapshot.generation
         wifi.start()
         if wifi.permission != .authorized {
             status = needsWiFiAccessStatus()
@@ -142,6 +158,7 @@ final class DNSWiFiRulesCoordinator {
     }
 
     func show() {
+        hiddenStartupGeneration = nil
         if rulesActive { interaction.start() }
         interaction.confirmUserInteraction()
         if panel?.isShown != true {
@@ -153,12 +170,28 @@ final class DNSWiFiRulesCoordinator {
             view.onRequestWiFiAccess = { [weak self] in
                 try await self?.requestWiFiAccess()
             }
+            view.onClosed = { [weak self] in self?.editorVisibilityChanged(false) }
             panel = view
         }
         panel?.present(
             configuration: configuration, status: status,
             palette: palette?() ?? .sea, busy: actions > 0 || evaluation != nil)
-        if rulesActive { requestEvaluation() } else { refreshPassive() }
+        editorVisibilityChanged(true)
+        if rulesActive { requestEvaluation() }
+    }
+
+    /// Permission changes arrive asynchronously even when the owner has not
+    /// enabled any rules. The open editor needs a read-only subscription too.
+    func editorVisibilityChanged(_ visible: Bool) {
+        isShown = visible
+        guard !stopped, !rulesActive else { return }
+        if visible {
+            wifi.start()
+            refreshPassive()
+        } else {
+            passiveRead?.cancel()
+            wifi.stop()
+        }
     }
 
     func shutdown() {
@@ -193,13 +226,13 @@ final class DNSWiFiRulesCoordinator {
         changed()
         defer {
             actions -= 1
-            changed()
-            if pendingEvent { requestEvaluation() }
+            resumeAfterOperation()
         }
 
         epoch &+= 1
         passiveRead?.cancel()
         authorizationCancelled = false
+        hiddenStartupGeneration = nil
         failedAuthorizationGeneration = nil
         authorizationFailure = nil
         pendingEvent = false
@@ -213,7 +246,7 @@ final class DNSWiFiRulesCoordinator {
         configurationLoaded = true
 
         guard rulesActive else {
-            wifi.stop()
+            if isShown { wifi.start() } else { wifi.stop() }
             interaction.stop()
             let dns = await Task.detached(priority: .utility) { [readDNS] in readDNS() }
                 .value
@@ -239,6 +272,7 @@ final class DNSWiFiRulesCoordinator {
     }
 
     func requestWiFiAccess() async throws {
+        hiddenStartupGeneration = nil
         interaction.confirmUserInteraction()
         let token = epoch
         let permission = await wifi.checkPermission()
@@ -274,7 +308,19 @@ final class DNSWiFiRulesCoordinator {
     }
 
     private func networkChanged() {
-        requestEvaluation()
+        if rulesActive { requestEvaluation() } else { refreshPassive() }
+    }
+
+    /// An operation can cancel the in-flight passive read or outlive a roam
+    /// or permission change. Use the final mode even on failure or cancellation.
+    private func resumeAfterOperation() {
+        changed()
+        if rulesActive {
+            if pendingEvent { requestEvaluation() }
+        } else {
+            pendingEvent = false
+            if !stopped && isShown { refreshPassive() }
+        }
     }
 
     /// Coalesce a burst of link/SSID/BSSID notifications. Unlike polling, this
@@ -297,8 +343,7 @@ final class DNSWiFiRulesCoordinator {
                 if evaluationToken == taskToken {
                     evaluation = nil
                     evaluationToken = nil
-                    changed()
-                    if pendingEvent { requestEvaluation() }
+                    resumeAfterOperation()
                 }
                 return
             }
@@ -306,8 +351,7 @@ final class DNSWiFiRulesCoordinator {
             guard evaluationToken == taskToken else { return }
             evaluation = nil
             evaluationToken = nil
-            changed()
-            if pendingEvent { requestEvaluation() }
+            resumeAfterOperation()
         }
         changed()
     }
@@ -618,7 +662,7 @@ final class DNSWiFiRulesCoordinator {
     }
 
     private var canRequestAuthorization: Bool {
-        interaction.snapshot.canAuthorize && !authorizationCancelled
+        interaction.snapshot.canAuthorize && !authorizationCancelled && hiddenStartupGeneration != interaction.snapshot.generation
             && failedAuthorizationGeneration != interaction.snapshot.generation
     }
 
@@ -657,18 +701,19 @@ final class DNSWiFiRulesCoordinator {
     }
 
     private func refreshPassive() {
-        guard panel?.isShown == true, actions == 0, evaluation == nil else { return }
+        guard !stopped, isShown, actions == 0, evaluation == nil else { return }
         passiveRead?.cancel()
         let token = epoch
         passiveRead = Task { [weak self, readWiFi, readDNS] in
             guard let self else { return }
-            let permission = wifi.permission == .authorized ? .authorized : await wifi.checkPermission()
+            let permission = await wifi.checkPermission()
+            guard !Task.isCancelled, !stopped, isShown, token == epoch else { return }
             let (reading, dns) = await Task.detached(priority: .utility) { [readWiFi, readDNS] in
                 (
                     readWiFi(permission), readDNS()
                 )
             }.value
-            guard !Task.isCancelled, !stopped, token == epoch,
+            guard !Task.isCancelled, !stopped, isShown, token == epoch,
                 actions == 0, evaluation == nil
             else { return }
             status = initialStatus(configuration)

@@ -2,7 +2,6 @@ import AppKit
 import FtopCore
 import FtopSensors
 import FtopUI
-import SwiftUI
 import os
 
 let log = Logger(subsystem: "dev.ftop", category: "lifecycle")
@@ -33,6 +32,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var controlDNSRead: Task<Void, Never>?
     private var controlDNSState = DNSState()
     private var hasBuiltControl = false
+    private var terminating = false
+    private var ratePopover: ShaperRatePopover?
+    private lazy var rateQueue: ShaperRateQueue = {
+        let queue = ShaperRateQueue(
+            ready: { [weak self] in self?.shaper.mutating == false && self?.terminating == false },
+            currentTarget: { [weak self] in self?.shaper.currentRateTarget ?? .manual },
+            write: { [weak self] rate, preset, commit, target in
+                guard let self else { throw CancellationError() }
+                try await self.shaper.setRateFromPanel(rate, preset: preset, commit: commit, target: target)
+            })
+        queue.onResult = { [weak self] error in
+            guard let self, let card = self.ratePopover, card.isVisible else { return }
+            let status = self.shaper.status
+            card.refresh(status, targetSSID: self.shaper.currentRateTarget.ssid, palette: self.model.config.palette)
+            if let error {
+                let reported = (status.phase == .blocked || status.phase == .authorizationCancelled) && !status.message.isEmpty
+                card.showError(reported ? status.message : error.localizedDescription)
+            } else {
+                card.showError("")
+            }
+        }
+        return queue
+    }()
+    private lazy var shaper: UplinkShaperCoordinator = {
+        let coordinator = UplinkShaperCoordinator()
+        coordinator.canMutate = { [weak self] in
+            guard let self, !terminating else { return false }
+            if case .installing = updater.state { return false }
+            return true
+        }
+        coordinator.palette = { [weak self] in self?.model.config.palette ?? .sea }
+        coordinator.onStatus = { [weak self] status in
+            guard let self else { return }
+            self.model.setShaper(status)
+            self.ratePopover?.refresh(status, targetSSID: self.shaper.currentRateTarget.ssid, palette: self.model.config.palette, updateRate: !self.rateQueue.isBusy)
+            self.rateQueue.resume()
+            self.refreshControlIfShown()
+        }
+        return coordinator
+    }()
     private lazy var dnsRules: DNSWiFiRulesCoordinator = {
         let coordinator = DNSWiFiRulesCoordinator()
         coordinator.canMutate = { [weak self] in
@@ -91,28 +130,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMotion()
         model.render()
         // An update that restarted a hidden panel leaves it hidden.
-        if UserDefaults.standard.bool(forKey: Self.startHiddenKey) {
+        let startedHidden = UserDefaults.standard.bool(forKey: Self.startHiddenKey)
+        if startedHidden {
             UserDefaults.standard.removeObject(forKey: Self.startHiddenKey)
         } else {
             panel.orderFrontRegardless()
         }
         updateSampling()
         updateDNSStatus()
-        dnsRules.start()
+        dnsRules.start(interactive: !startedHidden)
+        Task { await shaper.start(interactive: !startedHidden) }
         startUpdates()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminating { return .terminateLater }
         guard !dnsRules.isBusy else {
             dnsRules.show()
             NSSound.beep()
             return .terminateCancel
         }
+        ratePopover?.dismiss()
         controlDNSRead?.cancel()
         dnsStatus.stop()
         dnsRules.shutdown()
         sampler.stop()
-        return .terminateNow
+        terminating = true
+        updateTimer?.invalidate()
+        // Give the session worker time to restore PF and MTU. Parent death
+        // and socket EOF are its fallback if a system call fails to return.
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            log.error("Timed out waiting for uplink shaper shutdown")
+            finishTermination(sender)
+        }
+        Task {
+            await shaper.shutdown()
+            timeout.cancel()
+            finishTermination(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination(_ sender: NSApplication) {
+        guard terminating else { return }
+        terminating = false
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     // MARK: Updates
@@ -122,6 +185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updater.mayInstall = { [weak self] in
             self?.dnsRules.isShown != true
                 && self?.dnsRules.isBusy != true
+                && self?.shaper.isShown != true
+                && self?.shaper.isBusy != true
+                && self?.rateQueue.isBusy != true
+                && self?.terminating == false
         }
         updater.onChange = { [weak self] in
             guard let self else { return }
@@ -167,11 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The settings button: installs only when asked to, or when that is the setting.
     private func updateButtonPressed() {
         if case .available = updater.state {
-            guard !dnsRules.isShown, !dnsRules.isBusy else {
-                showDNSAlert(
+            guard !dnsRules.isShown, !dnsRules.isBusy, !shaper.isShown, !shaper.isBusy else {
+                showNetworkAlert(
                     Strings.pick(
-                        "Close DNS settings and wait for any DNS operation before installing an update.",
-                        "请关闭 DNS 设置并等待 DNS 操作完成后再安装更新。"))
+                        "Close DNS and shaper settings and wait for network changes to finish before updating.",
+                        "请关闭 DNS 和热点防断网设置，等待网络操作完成后再安装更新。"))
                 return
             }
             updater.installFound()
@@ -238,6 +305,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         canvas.onTogglePin = { [weak self] in self?.toggleFloating() }
         canvas.onHide = { [weak self] in self?.hidePanel() }
         canvas.onSort = { [weak self] sort in self?.setProcessSort(sort) }
+        canvas.onShaperToggle = { [weak self] in
+            guard let self, !self.rateQueue.isBusy else { return }
+            self.shaper.toggleFromBadge()
+        }
+        canvas.onShaperRateClick = { [weak self] rect in self?.showRatePopover(at: rect) }
+        canvas.onShaperRateChange = { [weak self] rate, commit in
+            guard let self else { return }
+            self.rateQueue.submit(rate, commit: commit, target: self.shaper.currentRateTarget)
+        }
         canvas.onContextMenu = { [weak self] point in self?.showControl(at: point) }
         glass.addSubview(canvas)
         panel.contentView = glass
@@ -260,6 +336,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.setChoice(PanelModel.firstChoice)
         }
         hug(keeping: nearestCorner(), animated: false)
+    }
+
+    private func showRatePopover(at rect: NSRect) {
+        if ratePopover == nil {
+            let popover = ShaperRatePopover()
+            popover.onRateChange = { [weak self] rate, preset, commit in
+                guard let self else { return }
+                self.rateQueue.submit(rate, preset: preset, commit: commit, target: self.shaper.currentRateTarget)
+            }
+            ratePopover = popover
+        }
+        ratePopover?.show(shaper.status, targetSSID: shaper.currentRateTarget.ssid, anchor: rect, parent: panel, palette: model.config.palette)
     }
 
     private func applyMinimumSize() {
@@ -315,6 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
+        ratePopover?.dismiss()
         glide.stop()
         settling = false
         resizeStart = panel.frame
@@ -323,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// While an edge is dragged the panel shows the layout it will snap to.
     func windowDidResize(_ notification: Notification) {
+        ratePopover?.dismiss()
         guard panel.inLiveResize else { return }
         let choice = model.choice(for: panel.frame.size, coarse: true)
         if choice != model.choice {
@@ -348,6 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// After a move settles, snap to the screen margins when close to them.
     func windowDidMove(_ notification: Notification) {
+        ratePopover?.dismiss()
         snapWork?.cancel()
         // Resizing from the left or bottom edge also moves the window; that is not a drag.
         guard !settling, !panel.inLiveResize else { return }
@@ -562,6 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         control.onQuit = { [weak self] in self?.quit() }
         control.onOpenFile = { [weak self] in self?.openConfig() }
         control.onUpdate = { [weak self] in self?.updateButtonPressed() }
+        control.onConfigureShaper = { [weak self] in self?.shaper.show() }
         control.onConfigureDNSRules = { [weak self] in self?.dnsRules.show() }
         return control
     }()
@@ -578,10 +670,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return ControlPanel.State(
             config: model.config, panelVisible: panel?.isVisible ?? true,
             unreadable: unreadable, updateStatus: updateStatus,
-            updateAction: updateAction, dns: controlDNSState)
+            updateAction: updateAction, dns: controlDNSState, shaper: model.shaper)
     }
 
     private func showControl(at point: NSPoint) {
+        ratePopover?.dismiss()
         if dnsStatusEnabled { controlDNSState = model.dns }
         control.show(controlState, at: point)
         refreshControlDNS()
@@ -605,9 +698,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         control.refresh(controlState)
     }
 
-    private func showDNSAlert(_ message: String) {
+    private func showNetworkAlert(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = Strings.pick("DNS settings", "DNS 设置")
+        alert.messageText = Strings.pick("Network settings", "网络设置")
         alert.informativeText = message
         alert.addButton(withTitle: Strings.pick("OK", "好"))
         alert.runModal()
@@ -631,10 +724,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             || config.processSort.isNetwork != old.processSort.isNetwork
             || (config.processSort == .gpu) != (old.processSort == .gpu)
         let layoutChanged = model.apply(config)
+        if layoutChanged {
+            ratePopover?.dismiss()
+        } else {
+            ratePopover?.refresh(model.shaper, targetSSID: shaper.currentRateTarget.ssid, palette: config.palette)
+        }
         applyFloating()
         updateStatusItem()
         updater.mode = config.updates
         control.refresh(controlState)
+        shaper.refreshPanel()
         if layoutChanged { relayout(reconsider: config.columns != old.columns) } else { model.render() }
         updateSampling(restart: needsRestart)
         updateDNSStatus()
@@ -731,6 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func hidePanel() {
+        ratePopover?.dismiss()
         model.canvas.dismissHover()
         panel.orderOut(nil)
         updateSampling()

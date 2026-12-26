@@ -73,6 +73,7 @@ public struct SceneBuilder {
     public var processSort: ProcessSort = .cpu
     /// Supplied by the independent DNS configuration monitor, never by hardware sampling.
     public var dns = DNSState()
+    public var shaper = UplinkShaperStatus()
 
     public init(snapshot: Snapshot?, machine: MachineShape, modules: [ModuleID] = ModuleID.allCases, style: PanelStyle = PanelStyle()) {
         self.snapshot = snapshot
@@ -176,6 +177,7 @@ public struct SceneBuilder {
     private var power: PowerSample? { snapshot?.power.value }
     private var showsGPU: Bool { modules.contains(.gpu) }
     private var showsPower: Bool { modules.contains(.power) }
+    private var showsShaper: Bool { modules.contains(.shaper) }
     private var showsDNS: Bool { modules.contains(.dns) }
     /// The GPU has a column of its own beside the core columns wherever those are drawn full size.
     private var gpuColumn: Bool { showsGPU && modules.contains(.cpu) }
@@ -618,6 +620,65 @@ public struct SceneBuilder {
         return scene
     }
 
+    private func shaperBadge(iconOnly: Bool = false, inlineWidth: CGFloat? = nil) -> Scene {
+        var scene = Scene()
+        let paint = UplinkShaperPresentation.paint(shaper)
+        let badge = CGRect(x: 0, y: 0, width: style.badge, height: style.badge)
+        let details = UplinkShaperPresentation.details(shaper)
+        func target(_ rect: CGRect, _ action: ClickAction) {
+            scene.clicks.append(ClickRegion(rect: rect, action: action))
+            let hint = UplinkShaperPresentation.hint(action, enabled: shaper.enabled)
+            scene.hovers.append(HoverRegion(rect: rect, text: details + "\n" + hint))
+        }
+
+        let kind = ShapeItem.Kind.toggle(glyph: .shaper, on: paint != .secondary, paint: paint)
+        scene.shapes.append(ShapeItem(rect: badge, paint: paint, kind: kind))
+        target(badge, .shaperToggle)
+        scene.size = badge.size
+        guard !iconOnly else { return scene }
+
+        let baseline = badge.midY + cap(style.bodyStrong) / 2
+        let total = inlineWidth ?? style.shaperWidth
+        scene.size.width = total
+        let valueX: CGFloat
+        if inlineWidth != nil {
+            valueX = total - style.shaperValueWidth
+            let slider = CGRect(x: badge.maxX, y: 0, width: valueX - badge.maxX, height: badge.height)
+            let rate = UplinkShaperPresentation.selectedRate(shaper)
+            let fraction = UplinkShaperRateScale.fraction(forMbps: rate)
+            scene.shapes.append(ShapeItem(rect: slider, paint: paint, kind: .slider(fraction: fraction, active: shaper.enabled, paint: paint)))
+            target(slider, .shaperSlider(style.shaperTrack(in: slider)))
+            let label = UplinkShaperPresentation.compactRate(shaper.uploadLimitMbps ?? rate)
+            scene.texts.append(text(label, style.bodyStrong, paint, x: total, baseline: baseline, anchor: .trailing))
+        } else {
+            valueX = badge.maxX
+            scene.texts.append(text(UplinkShaperPresentation.badge(shaper), style.bodyStrong, paint, x: valueX + style.badgeGap, baseline: baseline))
+        }
+        target(CGRect(x: valueX, y: 0, width: total - valueX, height: badge.height), .shaperRate)
+        return scene
+    }
+
+    /// Reserve the same natural width in both forms. Large layouts can use
+    /// the full statistics column for a slider without shortening DNS.
+    private func networkControls(width fixed: CGFloat?, tail: CGFloat, allowSlider: Bool = false) -> Scene {
+        guard showsShaper else { return dnsModule(width: fixed) }
+        let trailing = max(tail, style.shaperWidth)
+        let total = fixed ?? (showsDNS ? style.dnsCountAddressRoom + style.badge + style.badgeGap + style.rowGap + trailing : style.shaperWidth)
+        var scene = Scene()
+        if allowSlider, total >= style.shaperInlineMinWidth {
+            let offset = showsDNS ? style.badge + style.innerGap : 0
+            if showsDNS { scene.append(dnsModule(width: total), at: .zero) }
+            scene.append(shaperBadge(inlineWidth: total), at: CGPoint(x: 0, y: offset))
+            scene.size = CGSize(width: total, height: style.badge + offset)
+        } else {
+            let x = showsDNS ? total - trailing : 0
+            if showsDNS { scene.append(dnsModule(width: x - style.rowGap), at: .zero) }
+            scene.append(shaperBadge(), at: CGPoint(x: x, y: 0))
+            scene.size = CGSize(width: total, height: style.badge)
+        }
+        return scene
+    }
+
     private var dnsHover: String {
         var lines = [Strings.pick("Current DNS", "当前 DNS"), DNSDetails.sourceLabel(dns.source)]
         lines += dns.servers.prefix(20)
@@ -787,7 +848,9 @@ public struct SceneBuilder {
         // `.gpu` stands for the rows of every added reading; see `stack`.
         case .gpu: return detailRows(width: width) ?? Scene()
         case .power: return Scene()
-        case .dns: return dnsModule(width: width)
+        case .dns, .shaper:
+            let large = candidate.tier == .detailed || candidate.columns >= 2 || candidate.memoryList
+            return networkControls(width: width, tail: side, allowSlider: large)
         }
     }
 
@@ -813,14 +876,15 @@ public struct SceneBuilder {
         } else {
             groups = split(visible, into: min(candidate.columns, visible.count))
         }
-        // DNS belongs to the statistics stack, never to a column of its own.
-        if showsDNS {
+        // DNS and the shaper stay in the statistics column.
+        if showsDNS || showsShaper {
+            let controls: ModuleID = showsDNS ? .dns : .shaper
             if groups.isEmpty {
-                groups = [[.dns]]
+                groups = [[controls]]
             } else {
                 let column = groups.lastIndex { $0.contains { $0 != .processes } } ?? 0
                 let position = groups[column].firstIndex(of: .processes) ?? groups[column].endIndex
-                groups[column].insert(.dns, at: position)
+                groups[column].insert(controls, at: position)
             }
         }
         let roomy = groups.count > 1 || memoryList
@@ -830,7 +894,7 @@ public struct SceneBuilder {
         func gap(after position: Int, in group: [ModuleID]) -> CGFloat {
             guard group.indices.contains(position + 1) else { return style.moduleGap }
             return (group[position] == .network && group[position + 1] == .gpu)
-                || ([ModuleID.network, .gpu].contains(group[position]) && group[position + 1] == .dns) ? style.innerGap : style.moduleGap
+                || ([ModuleID.network, .gpu].contains(group[position]) && [ModuleID.dns, .shaper].contains(group[position + 1])) ? style.innerGap : style.moduleGap
         }
 
         let share = extra.width / CGFloat(groups.count + (memoryList && showsColumns ? 1 : 0))
@@ -972,8 +1036,8 @@ public struct SceneBuilder {
             scene.append(make(index % 2 == 0 ? padX : side, y + style.badge / 2), at: .zero)
             if index % 2 == 1 || index == figures.count - 1 { y += style.badge + gap }
         }
-        if showsDNS {
-            scene.append(dnsModule(width: total), at: CGPoint(x: padX, y: y))
+        if showsDNS || showsShaper {
+            scene.append(networkControls(width: total, tail: cell), at: CGPoint(x: padX, y: y))
             y += style.badge + gap
         }
         scene.size = CGSize(width: total + padX * 2, height: y - gap + padY)
@@ -1037,8 +1101,8 @@ public struct SceneBuilder {
             for (index, block) in lower.enumerated() { scene.append(block, at: CGPoint(x: padX + column(index), y: 0)) }
             y += style.badge + gap
         }
-        if showsDNS {
-            scene.append(dnsModule(width: total), at: CGPoint(x: padX, y: y))
+        if showsDNS || showsShaper {
+            scene.append(networkControls(width: total, tail: cell), at: CGPoint(x: padX, y: y))
             y += style.badge + gap
         }
         scene.size = CGSize(width: total + padX * 2, height: y - gap + padY)
@@ -1051,7 +1115,7 @@ public struct SceneBuilder {
         var scene = Scene()
         let padX = style.points(10)
         let padY = style.points(5)
-        let gap = style.points(12)
+        let gap = showsShaper && !rich ? style.innerGap : style.points(12)
         let middle = padY + style.badge / 2
         let barsHeight = style.points(14)
         var x = padX
@@ -1100,6 +1164,10 @@ public struct SceneBuilder {
             let room = rich ? style.dnsStripWidth : style.badge
             scene.append(dnsModule(width: room), at: CGPoint(x: x, y: padY))
             x += room + gap
+        }
+        if showsShaper {
+            scene.append(shaperBadge(iconOnly: true), at: CGPoint(x: x, y: padY))
+            x += style.badge + gap
         }
         if rich, modules.contains(.processes) {
             let nameRoom = style.processStripNameWidth
@@ -1182,8 +1250,15 @@ public struct SceneBuilder {
             row(shortRate(.download, \.downBytesPerSecond, x: padX, middle: y + style.badge / 2))
             row(shortRate(.upload, \.upBytesPerSecond, x: padX, middle: y + style.badge / 2))
         }
-        if showsDNS {
-            scene.append(dnsModule(width: total), at: CGPoint(x: padX, y: y))
+        if showsDNS || showsShaper {
+            let room = total - (showsShaper ? style.badge + style.innerGap : 0)
+            if showsDNS {
+                let width = room < style.dnsCompactAddressWidth ? style.badge : room
+                scene.append(dnsModule(width: width), at: CGPoint(x: padX, y: y))
+            }
+            if showsShaper {
+                scene.append(shaperBadge(iconOnly: true), at: CGPoint(x: padX + (showsDNS ? total - style.badge : 0), y: y))
+            }
             y += style.badge + gap
         }
         scene.size = CGSize(width: total + padX * 2, height: y - gap + padY)
@@ -1204,6 +1279,10 @@ public struct SceneBuilder {
         for (glyph, dial, hover) in rings {
             scene.append(badge(glyph, dial, at: CGPoint(x: x, y: padY)), at: .zero)
             scene.hovers.append(HoverRegion(rect: CGRect(x: x - gap / 2, y: 0, width: style.badge + gap, height: style.badge + padY * 2), text: hover))
+            x += style.badge + gap
+        }
+        if showsShaper {
+            scene.append(shaperBadge(iconOnly: true), at: CGPoint(x: x, y: padY))
             x += style.badge + gap
         }
         scene.size = CGSize(width: x - gap + padX, height: style.badge + padY * 2)

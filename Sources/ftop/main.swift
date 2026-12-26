@@ -175,6 +175,43 @@ func dns(json: Bool) {
     print("Domain- and interface-specific resolvers may differ. Read-only; no settings changed.")
 }
 
+/// Only include rule counts in diagnostics, never the owner's saved Wi-Fi names.
+func shaper(json: Bool) {
+    struct Summary: Encodable {
+        let manualConfig: UplinkShaperConfig
+        let autoRulesEnabled: Bool
+        let wifiRuleCount: Int
+        let enabledWiFiRuleCount: Int
+        let physicalInterface: String?
+        let status: UplinkShaperStatus
+    }
+    do {
+        let saved = try UplinkShaperStore().load()
+        let config = saved.manualConfig
+        let status = UplinkShaperInspector.readReadOnlyStatus()
+        let summary = Summary(
+            manualConfig: config, autoRulesEnabled: saved.autoRulesEnabled,
+            wifiRuleCount: saved.wifiRules.count, enabledWiFiRuleCount: saved.wifiRules.count(where: \.enabled),
+            physicalInterface: UplinkShaperInspector.physicalInterface(), status: status)
+        if json {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            print(String(decoding: try encoder.encode(summary), as: UTF8.self))
+            return
+        }
+        print("Uplink shaper (read-only)  \(status.phase.rawValue)")
+        if !status.message.isEmpty { print(status.message) }
+        print("Physical interface  \(summary.physicalInterface ?? "unavailable")")
+        print("Current MTU  \(status.currentMtu.map(String.init) ?? "unavailable")")
+        if let name = status.activeInterface, let rate = status.uploadLimitMbps { print("Saved session  \(name)  \(rate) Mbps") }
+        print(
+            "Manual  \(config.preset.rawValue)  \(config.uploadLimitMbps) Mbps  \(config.interface)  MTU \(config.enableMtuClamp ? String(config.targetMtu) : "unchanged")"
+        )
+        print("Wi-Fi automation  \(saved.autoRulesEnabled ? "on" : "off")  \(summary.enabledWiFiRuleCount)/\(summary.wifiRuleCount) rules enabled")
+    } catch { fail("ftop shaper: \(error.localizedDescription)") }
+}
+
 func doctor() {
     let (snapshot, sampler) = takeSnapshot()
     func line(_ name: String, _ ok: Bool, _ detail: String) { print("\(ok ? "ok  " : "MISS") \(name): \(detail)") }
@@ -282,9 +319,17 @@ case "probe": probe(json: arguments.contains("--json"))
 case "dns":
     guard arguments.count == 1 || arguments == ["dns", "--json"] else { fail("usage: ftop dns [--json]") }
     dns(json: arguments.contains("--json"))
+case "shaper":
+    switch Array(arguments.dropFirst()) {
+    case [], ["status"]: shaper(json: false)
+    case ["--json"], ["status", "--json"]: shaper(json: true)
+    default: fail("usage: ftop shaper [status] [--json]")
+    }
 case "doctor": doctor()
 case "grant": grant()
 case "revoke": revoke()
+case "_install-shaper", "revoke-shaper":
+    do { try ShaperGrantInstaller.manage(arguments) } catch { fail("ftop: \(error.localizedDescription)") }
 case "config": print(Config.fileURL.path)
 case "version":
     guard let bundle = appBundleURL(), let version = Bundle(url: bundle)?.infoDictionary?["CFBundleShortVersionString"] as? String else {
@@ -308,11 +353,13 @@ case "help", "-h", "--help":
         ftop size WxH   resize the panel, e.g. `ftop size 300x420`
         ftop probe      print readings (--json for JSON; --network adds a bounded process-network diagnostic)
         ftop dns        inspect current DNS addresses and their source, read-only (--json for JSON)
+        ftop shaper [status]  inspect saved uplink settings and local session state, read-only (--json for JSON)
         ftop doctor     list available readings (--states adds CPU/GPU frequency data; --network checks per-process network)
         ftop config     print the path of the settings file
         ftop version    print the installed version
         ftop update     look for a newer version now and install it
         sudo ftop grant   let ftop read system processes (one time); `sudo ftop revoke` undoes it
+        sudo ftop revoke-shaper   remove the worker and its restricted uplink shaper grant
         """)
 default:
     fail("ftop: unknown command '\(arguments[0])'. Try `ftop help`.")

@@ -24,9 +24,12 @@ import Testing
             let row = try #require(face.dnsRowFrame)
             #expect(face.bounds.contains(row))
             #expect(face.hasDNSToolTip)
+            let settings = face.targetLayout.filter { $0.discFrame == nil }
+            let shaper = try #require(settings.first { $0.item == .shaper })
+            #expect(shaper.hitFrame.minY == row.maxY)
             #expect(
                 face.fittingSize.height
-                    == closed.height + PanelStyle.controlListRow * 8
+                    == closed.height + PanelStyle.controlListRow * CGFloat(settings.count)
                     + PanelStyle.controlListGap)
 
             let title = Strings.pick("Wi-Fi DNS rules", "Wi-Fi DNS 规则")

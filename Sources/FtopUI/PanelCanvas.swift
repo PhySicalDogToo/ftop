@@ -18,6 +18,9 @@ public final class PanelCanvasView: NSView {
     public var onHide: () -> Void = {}
     /// The user chose what the process list is ranked by.
     public var onSort: (ProcessSort) -> Void = { _ in }
+    public var onShaperToggle: () -> Void = {}
+    public var onShaperRateClick: (NSRect) -> Void = { _ in }
+    public var onShaperRateChange: (Double, Bool) -> Void = { _, _ in }
     /// A right-click or control-click on the panel, with the pointer's place on screen.
     public var onContextMenu: (NSPoint) -> Void = { _ in }
 
@@ -34,6 +37,7 @@ public final class PanelCanvasView: NSView {
     private var cardKey: String?
     /// A click that began on something clickable, until it ends or turns into a drag.
     private var pressing: (region: ClickRegion, start: CGPoint)?
+    private var sliderDrag: (track: CGRect, rate: Double)?
     private var monitors: [Any] = []
     private var activation: NSObjectProtocol?
     private let controls = ControlsView()
@@ -90,15 +94,35 @@ public final class PanelCanvasView: NSView {
             window?.performDrag(with: event)
             return
         }
+        if case .shaperSlider(let track) = region.action {
+            dismissHover()
+            let rate = sliderRate(point.x, track: track)
+            sliderDrag = (track, rate)
+            onShaperRateChange(rate, false)
+            return
+        }
         pressing = (region, point)
         if case .process(let key) = region.action { rowsView.press(key) }
     }
 
+    private func sliderRate(_ x: CGFloat, track: CGRect) -> Double {
+        let fraction = (x - origin.x - track.minX) / track.width
+        return UplinkShaperRateScale.mbps(forFraction: fraction)
+    }
+
     /// A press that travels is a drag of the window after all.
     public override func mouseDragged(with event: NSEvent) {
-        guard let pressing else { return }
         let point = convert(event.locationInWindow, from: nil)
-        guard abs(point.x - pressing.start.x) > 3 || abs(point.y - pressing.start.y) > 3 else { return }
+        if let drag = sliderDrag {
+            let rate = sliderRate(point.x, track: drag.track)
+            if rate != drag.rate {
+                sliderDrag = (drag.track, rate)
+                onShaperRateChange(rate, false)
+            }
+            return
+        }
+        guard let pressing else { return }
+        guard abs(point.x - pressing.start.x) > PanelStyle.dragThreshold || abs(point.y - pressing.start.y) > PanelStyle.dragThreshold else { return }
         self.pressing = nil
         rowsView.press(nil)
         closeCard()
@@ -106,12 +130,27 @@ public final class PanelCanvasView: NSView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if var drag = sliderDrag {
+            // The pointer may have moved since the last drag sample.
+            drag.rate = sliderRate(point.x, track: drag.track)
+            sliderDrag = nil
+            onShaperRateChange(drag.rate, true)
+            return
+        }
         guard let pressing else { return }
         self.pressing = nil
         rowsView.press(nil)
-        let point = convert(event.locationInWindow, from: nil)
         guard pressing.region.rect.contains(CGPoint(x: point.x - origin.x, y: point.y - origin.y)) else { return }
         switch pressing.region.action {
+        case .shaperToggle:
+            dismissHover()
+            onShaperToggle()
+        case .shaperRate:
+            dismissHover()
+            let anchor = pressing.region.rect.offsetBy(dx: origin.x, dy: origin.y)
+            if let window { onShaperRateClick(window.convertToScreen(convert(anchor, to: nil))) }
+        case .shaperSlider: break  // Handled by sliderDrag, including a click without movement.
         case .sort(let sort):
             closeCard()
             onSort(sort)
@@ -396,6 +435,26 @@ public final class PanelCanvasView: NSView {
             let side = style.badgeGlyph
             let box = CGRect(x: shape.rect.midX - side / 2, y: shape.rect.midY - side / 2, width: side, height: side)
             GlyphArt.draw(glyph, in: box, color: on ? PanelStyle.toggleInkColor.cgColor : color(.secondary), context: context)
+        case .slider(let fraction, let active, let paint):
+            let track = style.shaperTrack(in: shape.rect)
+            let radius = track.height / 2
+            let x = track.minX + track.width * fraction
+            let capsule = CGPath(roundedRect: track, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            context.saveGState()
+            context.addPath(capsule)
+            context.clip()
+            context.setFillColor(color(.track))
+            context.fill(track)
+            context.setFillColor(color(active ? paint : .faded(paint)))
+            context.fill(CGRect(x: track.minX, y: track.minY, width: x - track.minX, height: track.height))
+            context.restoreGState()
+            let side = style.shaperThumbDiameter
+            let thumb = CGRect(x: x - side / 2, y: track.midY - side / 2, width: side, height: side)
+            context.setFillColor(color(paint))
+            context.fillEllipse(in: thumb)
+            let edge = style.shaperThumbEdge
+            context.setFillColor(PanelStyle.shaperThumbColor.cgColor)
+            context.fillEllipse(in: thumb.insetBy(dx: edge, dy: edge))
         case .meter(let track, let segments, let outline):
             let capsule = CGPath(roundedRect: shape.rect, cornerWidth: shape.rect.height / 2, cornerHeight: shape.rect.height / 2, transform: nil)
             context.saveGState()
@@ -458,7 +517,7 @@ public final class PanelCanvasView: NSView {
         barsView.highlight(region?.coreIndex)
         pointerOnProcesses = region?.processKey != nil
         // While a card is open it is the only thing that speaks: no chip over it, and no other row lighting up under it.
-        guard cardKey == nil else {
+        guard cardKey == nil, sliderDrag == nil else {
             rowsView.light(nil)
             hideChip()
             return

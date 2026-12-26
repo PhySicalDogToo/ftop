@@ -1,0 +1,34 @@
+# Development build 31 · Dummynet queue readback
+
+## Owner observation and scope
+
+On macOS 27.0 (26A8425), build 30 showed pipe 18001 at 3.500 Mbit/s, en0 MTU 1380 and Bulk q18002 with 69,198 packets, 66,742,051 bytes and 3,414 drops. Neither combined dnctl listing showed q18001. The owner reported all 22 PF rules matched. The missing text header explains the blocked status. These observations alone cannot establish that the kernel deleted the queue.
+
+## Local binary evidence
+
+Read-only inspection used `llvm-objdump --macho --section=__TEXT_EXEC,__text --no-show-raw-insn --print-imm-hex /System/Library/Kernels/kernel.release.t8152` and `otool -arch arm64e -tV /usr/sbin/dnctl`, repeated with `arm64e.x1`. The image matches the running XNU 13432.1.9~5 RELEASE_ARM64_T8152. Kernel offsets below have the unslid prefix `0xfffffe00077f`. Apple's earlier [config_pipe](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_dummynet.c#L2023-L2160) and [delete_pipe](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_dummynet.c#L2244-L2315) supply names for the two paths. The sizes and addresses come from this machine.
+
+- **Pipe reconfiguration** uses the pipe table at `0xfffffe0007ec4b90` (9af0–9b3c). The existing pipe path resets credits in its embedded set (9b40–9b9c), updates bandwidth and delay, and applies parameters to pipe + 0xa8 (a144–a188). An existing allocation goes straight to unlock and notification (a2fc–a37c). This path does not unlink a same-numbered queue or detach child queues.
+- **Queue configuration** uses a separate table at `0xfffffe0007ec4b10` (9eec–9f2c). Changing a queue's parent in place returns EINVAL (9f34–9f4c and a130–a140). The pipe deletion path unlinks a pipe and clears matching parent pointers (88cc–893c). Queue deletion unlinks a flow set (9bc4–9c08). Build 31 deletes the old queues before the old pipe when migrating.
+- **GET serialization** budgets 352 bytes per pipe, 184 per queue header and 184 per flow (8950–89c4). Queue headers carry marker 0x8000 (99ec–9a44). The 64-bit flow copier actually advances **176 bytes** (ab04, afc4–afe4 and b1a0–b210). GET uses this returned pointer for the next header (9a48–9a5c) and copies out the reserved size (a4d4–a4fc). The difference accumulates as zero padding at the end. Counters are at flow offsets 0x60, 0x68 and 0x70 (af58–af6c).
+- **dnctl listing** reads count at queue + 0x64, advances **184 bytes** per header and **184 per flow**, then ends the list if the next marker is not 0x8000 (arm64e 0x100001d7c–1da4 and 0x100001de4–1dec, arm64e.x1 0x100001d64–1d8c and 0x100001dcc–1dd4). Both show commands use the same GET. This disagrees with the kernel for every populated flow.
+
+The hash `(id ^ (id >> 4) ^ (id >> 8)) & 15` puts Bulk in bucket 1 and High in bucket 2. In the owner's layout the pipe has no flows. Bulk starts at byte 352 and its single flow at 536. High would begin at **712**. dnctl looks at **720**, eight bytes into High, where the queue ID and flags replace the expected marker. This reproduces the omitted header even with both queues present. The earlier idle Bulk capture had no preceding flow to shift the cursor. A different pipe ID alone cannot fix this listing error. A privileged live GET was not collected, so the past existence of High remains unverified.
+
+## Changes and regression checks
+
+- Defaults are 18000 / 18001 / 18002. New inputs require three distinct IDs in 1024–65535. Only the exact v1 default collision is migrated when decoding preferences. Reads leave the file untouched until the next explicit save. Journal validation permits that same legacy tuple and retains the real IDs, original MTU and token for disable, reconcile or replacement.
+- The arm64 macOS 27 worker rechecks populated listings with the SDK's read-only `IP_DUMMYNET_GET` option. This uses the same socket type as dnctl, an 8 MiB limit and a bounds-checked decoder for the observed layout. Unknown or truncated layouts fail verification. The check also protects preflight from accepting a hidden foreign queue. No new executable, privileged command or CLI permission is needed.
+- Rate updates configure all three objects, read back both queues, PF and actual MTU, then atomically save. Failed writes, incomplete readback, query errors and failed saves restore the three previous settings with the old journal intact. Verification names each missing or mismatched component.
+- All 12 Core and 27 sensor shaper tests passed. The exact owner dnctl text alone reports only `high-queue` missing and preserves the Bulk counters. Synthetic GET fixtures distinguish a hidden High record from a genuinely absent queue. The 22-line PF fixture comes from local expansion matching the owner's description. The original live PF lines were not included in the dispatch.
+- The actual generated input uses `pipe 18000 queue 18001` and `pipe 18000 queue 18002`. All 12 local `/sbin/pfctl -vvn -a com.apple/dev.ftop.uplink-shaper -f -` and `-vn` dry runs exited 0. The production parser accepted all four clean default/custom expansions (22/46 rules) and rejected all eight nested-anchor mutations.
+
+- A separate offline matrix exercised 144 synthetic snapshots across both pipe IDs and varied pipe, Bulk and High flow counts, including 500 Bulk flows. All decoded queue IDs, parents and counters matched.
+
+## Gate and delivery
+
+Two clean, independent invocations of the unchanged `scripts/check.sh` under the temporary SwiftBuild environment passed strict formatting, warnings-as-errors and both full test runs. Both exited 0. The two visible logs each reported 418 tests in 51 suites (105 UI, 146 Sensors, 97 Core, 55 App, 15 CFtopSys). A filtered run confirmed the 14 opt-in skips, leaving 404 executed tests per visible run.
+
+`/Users/wuligou/Downloads/Ftop-dev31-shaper.app` is 0.2.6 (31). The ditto copy matched the release build under `diff -qr`. Both passed deep strict codesign, with `flags=0x10002(adhoc,runtime)` and the location entitlement true. All four binaries were 0755 without setuid. Both Location keys passed English and Simplified Chinese Bundle and Core Foundation lookups. Read-only `ftop shaper --json` and `ftop dns --json` exited 0 with valid JSON, and the former reported 18000 / 18001 / 18002. SHA-256 checks preserved all 37 files in downloads 26–30, FtopUI, the DNS coordinator, the helper and the gate script. The helper had zero Git diff. All 88 regenerated offscreen PNGs matched both the reference set and independent build 30 renders byte for byte.
+
+No sudo, installation, panel launch, privileged GET or live PF, dummynet or MTU modification occurred. The panel CDHash and worker SHA-256 changed. The first enable will require an administrator grant refresh. Owner checks remain for the actual GET layout under load, both counters after a rate change, throughput and MTU restoration.
