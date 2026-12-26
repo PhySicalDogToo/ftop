@@ -90,13 +90,12 @@ private let dnsRulesRenderDirectory =
                     #expect(
                         content.rulesScroll.contentSize.height
                             >= PanelStyle.dnsRulesRulesMinimumHeight - 2)
+                    #expect(content.phase.fittingSize.width <= content.phase.frame.width)
                     #expect(content.defaultRule.bounds.width > 0)
                     #expect(content.defaultRule.remove.isHidden)
-                    content.defaultRule.syncTextGeometry()
                     for row in content.rows {
                         #expect(row.bounds.width > 0 && row.bounds.height > 0)
                         #expect(row.mode.bounds.width > 0)
-                        row.syncTextGeometry()
                     }
                     #expect(!panel.isShown)
                     if phase == .waiting || phase == .blocked || phase == .needsNetworkAuthorization
@@ -115,6 +114,69 @@ private let dnsRulesRenderDirectory =
         }
     }
 
+    @Test func pinnedHeadersAndRowsFitAcrossResizeAndScrollbarStyles() throws {
+        let previous = Strings.language
+        defer { Strings.language = previous }
+        for language in [Language.en, .zh] {
+            Strings.language = language
+            let panel = sixRulePanel()
+            let form = panel.content
+            let window = try #require(form.window)
+            #expect(window.styleMask.contains(.resizable))
+            #expect(window.contentMinSize.width == PanelStyle.dnsRulesCompactWidth)
+            #expect(window.contentMaxSize.width == PanelStyle.dnsRulesWidth)
+            #expect(form.rows.count == 6 && form.rows.filter(\.isMatched).count == 1 && form.rows[2].isMatched)
+            #expect(form.empty.isHidden && form.count.stringValue == Strings.pick("6 rules", "6 条"))
+            var config = panel.configuration
+            config.rules += (1...20).map { DNSWiFiRule(ssid: "Network \($0)", mode: .automatic) }
+            panel.refresh(configuration: config, status: panel.status, palette: .sea)
+            for scroller in [NSScroller.Style.legacy, .overlay] {
+                form.rulesScroll.scrollerStyle = scroller
+                for width: CGFloat in [380, 460, 539, 540, 600, 640] {
+                    let compact = width < PanelStyle.dnsTableWideThreshold
+                    let rowHeight = compact ? PanelStyle.dnsTableCompactRowHeight : PanelStyle.dnsTableRowHeight
+                    let size = form.fittedSize(width: width, maximumHeight: 720)
+                    window.setContentSize(size)
+                    form.layoutSubtreeIfNeeded()
+                    #expect(form.rulesScroll.hasVerticalScroller)
+                    #expect(form.rulesScroll.contentSize.height.truncatingRemainder(dividingBy: rowHeight) == 0)
+                    if width == 640 { #expect(form.rulesScroll.contentSize.height == 8 * rowHeight) }
+                    let first = try #require(form.rows.first)
+                    let header = try #require(form.headings[0].superview)
+                    #expect(header.isHidden == compact)
+                    let pinned = header.convert(header.bounds, to: form)
+                    if !compact {
+                        #expect(pinned.maxY <= form.rulesScroll.convert(form.rulesScroll.bounds, to: form).minY)
+                        for (label, field) in zip(form.headings, [first.ssid, first.mode, first.addresses]) {
+                            let left = label.convert(label.bounds, to: form).minX
+                            #expect(left == field.convert(field.bounds, to: form).minX + PanelStyle.dnsTableTextInset)
+                        }
+                    }
+                    for (index, row) in form.rows.enumerated() {
+                        #expect(row.frame.minY == CGFloat(index) * rowHeight && row.frame.height == rowHeight)
+                        let controls: [NSView] = [row.ssid, row.mode, row.addresses, row.remove]
+                        for (i, view) in controls.enumerated() {
+                            #expect(!view.frame.isEmpty && row.bounds.contains(view.frame))
+                            #expect(!controls.dropFirst(i + 1).contains { $0.frame.intersects(view.frame) })
+                        }
+                        #expect(row.mode.frame.width >= row.mode.fittingSize.width)
+                        #expect(row.addresses.frame.minY == (compact ? row.ssid.frame.maxY + PanelStyle.dnsRulesLineGap : row.ssid.frame.minY))
+                    }
+                    let last = try #require(form.rows.last)
+                    _ = last.scrollToVisible(last.bounds)
+                    #expect(form.rulesScroll.documentVisibleRect.contains(last.frame))
+                    #expect(header.convert(header.bounds, to: form) == pinned)
+                    let smaller = form.fittedSize(width: width, maximumHeight: 720, preferredHeight: form.minimumHeight)
+                    #expect(smaller.height == form.minimumHeight)
+                    #expect(form.rulesScroll.contentSize.height == rowHeight)
+                    let larger = form.fittedSize(width: width, maximumHeight: 850, preferredHeight: 800)
+                    #expect(larger.height == 800)
+                    #expect(!panel.isShown)
+                }
+            }
+        }
+    }
+
     @Test(.enabled(if: dnsRulesRenderDirectory != nil))
     func writeWiFiRuleReferences() throws {
         NSApp.setActivationPolicy(.prohibited)
@@ -128,8 +190,17 @@ private let dnsRulesRenderDirectory =
         for language in [Language.en, .zh] {
             Strings.language = language
             for dark in [false, true] {
+                let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let tone = dark ? "dark" : "light"
+                for expanded in [false, true] {
+                    for status: UplinkShaperStatus in [.init(), UplinkShaperUITests.active] {
+                        let name = "control-\(language.rawValue)-\(tone)-\(expanded ? "expanded" : "collapsed")-\(status.phase.rawValue).png"
+                        try RenderTests.captureControl(appearance: appearance, expanded: expanded, shaper: status, to: directory.appending(path: name))
+                    }
+                }
                 for (phase, width) in [
                     (DNSWiFiRulesStatus.Phase.off, PanelStyle.dnsRulesWidth),
+                    (.off, PanelStyle.dnsRulesCompactWidth),
                     (.active, PanelStyle.dnsRulesWidth),
                     (.active, PanelStyle.dnsRulesCompactWidth),
                     (.waiting, PanelStyle.dnsRulesWidth),
@@ -150,10 +221,12 @@ private let dnsRulesRenderDirectory =
                     (.blocked, PanelStyle.dnsRulesWidth),
                     (.applying, PanelStyle.dnsRulesCompactWidth),
                 ] {
-                    let panel = fixture(phase)
+                    let panel = phase == .active ? sixRulePanel() : fixture(phase)
                     let content = panel.content
-                    content.window?.appearance = NSAppearance(
-                        named: dark ? .darkAqua : .aqua)
+                    // Make the fixture independent of the connected pointing device and display.
+                    content.rulesScroll.scrollerStyle = .overlay
+                    content.window?.colorSpace = .sRGB
+                    content.window?.appearance = appearance
                     let size = content.fittedSize(
                         width: width, maximumHeight: 720)
                     content.window?.setContentSize(size)
@@ -174,6 +247,24 @@ private let dnsRulesRenderDirectory =
                 }
             }
         }
+    }
+
+    private func sixRulePanel() -> DNSWiFiRulesPanel {
+        let panel = DNSWiFiRulesFixtures.panel()
+        let home = Strings.pick("Home", "家里")
+        let servers = ["114.114.114.114", "8.8.8.8"]
+        let config = DNSWiFiRulesConfiguration(
+            enabled: true, defaultMode: .custom(["9.9.9.9", "149.112.112.112"]),
+            rules: [
+                .init(ssid: "Studio 5G", mode: .custom(["1.1.1.1", "1.0.0.1"])),
+                .init(ssid: "Office", mode: .automatic),
+                .init(ssid: home, mode: .custom(servers)),
+                .init(ssid: "Library", mode: .automatic),
+                .init(ssid: "Lab · IPv6", mode: .custom(["2001:db8::53", "2001:db8::54"])),
+                .init(ssid: "Phone Hotspot", mode: .automatic),
+            ])
+        panel.prepare(configuration: config, status: .init(phase: .active, ssid: home, matchedSSID: home, servers: servers))
+        return panel
     }
 
     private func fixture(
@@ -248,7 +339,7 @@ private let dnsRulesRenderDirectory =
                 bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide,
                 pixelsHigh: bitmap.pixelsHigh, bitsPerSample: 8,
                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.retagging(with: .sRGB))
         let context = try #require(NSGraphicsContext(bitmapImageRep: result))
         let image = try #require(bitmap.cgImage)
         let bounds = CGRect(

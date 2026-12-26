@@ -7,6 +7,7 @@ final class UplinkShaperContent: NSView, NSTextFieldDelegate {
     var onAction: ((Action) -> Void)?
     var onResize: (() -> Void)?
     private(set) var isDirty = false
+    private(set) var minimumHeight = PanelStyle.shaperPanelMinHeight
     private(set) var rows: [ShaperRuleView] = []
     private var original = UplinkShaperConfiguration.defaults
     private weak var editingRule: ShaperRuleView?
@@ -279,21 +280,56 @@ final class UplinkShaperContent: NSView, NSTextFieldDelegate {
         rows.forEach { $0.setEnabled(!busy) }
     }
 
-    /// Lay out only when the form changes. Each card measures wrapped labels at
-    /// its final width. The footer stays reachable even on a short screen.
-    func fittedSize(width: CGFloat, maximumHeight: CGFloat = .greatestFiniteMagnitude) -> CGSize {
+    /// The cards scroll together. The notice and action buttons keep their own
+    /// space below the viewport, even when the user drags it shorter.
+    func fittedSize(width: CGFloat, maximumHeight: CGFloat = .greatestFiniteMagnitude, preferredHeight: CGFloat? = nil) -> CGSize {
         let inset = PanelStyle.shaperInset
         let gap = PanelStyle.shaperCardGap
-        let number = PanelStyle.shaperNumberWidth
         let footer = PanelStyle.controlDisc
         let inner = width - inset * 2
-        let messageHeight = measure(notice, width: inner)
+        let maxNotice = max(0, maximumHeight - inset - footer - gap - PanelStyle.shaperPanelMinBodyHeight)
+        let messageHeight = min(measure(notice, width: inner), maxNotice)
         let bottom = inset + footer + (messageHeight > 0 ? gap + messageHeight : 0)
-        let contentWidth = NSScrollView.contentSize(
+        let scrolledWidth = NSScrollView.contentSize(
             forFrameSize: NSSize(width: width, height: maximumHeight), horizontalScrollerClass: nil, verticalScrollerClass: NSScroller.self,
             borderType: .noBorder, controlSize: .regular, scrollerStyle: scroll.scrollerStyle
         ).width
-        let cardWidth = contentWidth - inset * 2
+        // Keep the original gutter on first open. A user-sized window can
+        // reclaim a legacy scroller's width when every card fits.
+        let offset = scroll.contentView.bounds.minY
+        var contentWidth = scrolledWidth
+        var documentHeight = layoutCards(width: contentWidth)
+        let natural = min(maximumHeight, documentHeight + bottom)
+        minimumHeight = min(natural, max(PanelStyle.shaperPanelMinHeight, bottom + PanelStyle.shaperPanelMinBodyHeight))
+        let height = preferredHeight.map { min(maximumHeight, max(minimumHeight, $0)) } ?? natural
+        let body = max(0, height - bottom)
+        if preferredHeight != nil && documentHeight <= body && scrolledWidth < width {
+            contentWidth = width
+            documentHeight = layoutCards(width: contentWidth)
+        }
+        scroll.frame = CGRect(x: 0, y: 0, width: width, height: body)
+        document.frame = CGRect(x: 0, y: 0, width: contentWidth, height: documentHeight)
+        let origin = CGPoint(x: 0, y: max(0, min(offset, documentHeight - body)))
+        if scroll.contentView.bounds.origin != origin {
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        notice.frame = CGRect(x: inset, y: body, width: inner, height: messageHeight)
+        notice.isHidden = messageHeight == 0
+        var right = width - inset
+        for button in [save, close] {
+            let size = button.fittingSize
+            button.frame = CGRect(x: right - size.width, y: height - inset - (footer + size.height) / 2, width: size.width, height: size.height)
+            right = button.frame.minX - gap
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    private func layoutCards(width: CGFloat) -> CGFloat {
+        let inset = PanelStyle.shaperInset
+        let gap = PanelStyle.shaperCardGap
+        let number = PanelStyle.shaperNumberWidth
+        let cardWidth = width - inset * 2
         var y = inset
         func card(_ view: ShaperCard, _ body: () -> Void) {
             view.begin(width: cardWidth)
@@ -337,19 +373,7 @@ final class UplinkShaperContent: NSView, NSTextFieldDelegate {
             queues.wrap(high)
             queues.wrap(bulk)
         }
-        let height = min(maximumHeight, y + bottom)
-        let body = height - bottom
-        scroll.frame = CGRect(x: 0, y: 0, width: width, height: body)
-        document.frame = CGRect(x: 0, y: 0, width: contentWidth, height: y)
-        notice.frame = CGRect(x: inset, y: body, width: inner, height: messageHeight)
-        notice.isHidden = messageHeight == 0
-        var right = width - inset
-        for button in [save, close] {
-            let size = button.fittingSize
-            button.frame = CGRect(x: right - size.width, y: height - inset - (footer + size.height) / 2, width: size.width, height: size.height)
-            right = button.frame.minX - gap
-        }
-        return CGSize(width: width, height: height)
+        return y
     }
 
     private func append(_ rule: UplinkShaperWiFiRule) {
@@ -657,7 +681,7 @@ class ShaperCard: ShaperDocument {
         let fixed = zip(views, sizes).reduce(CGFloat(0)) { $0 + ($1.0 === flexible ? 0 : widths[$1.0] ?? ceil($1.1.width)) }
         var x = inset
         for (view, size) in zip(views, sizes) {
-            let w = view === flexible ? inner - fixed - gap * CGFloat(views.count - 1) : widths[view] ?? ceil(size.width)
+            let w = view === flexible ? max(0, inner - fixed - gap * CGFloat(views.count - 1)) : widths[view] ?? ceil(size.width)
             let height = min(h, ceil(size.height))
             view.frame = CGRect(x: x, y: y + (h - height) / 2, width: w, height: height)
             x += w + gap

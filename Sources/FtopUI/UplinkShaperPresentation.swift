@@ -87,7 +87,7 @@ public enum UplinkShaperPresentation {
         switch action {
         case .shaperToggle:
             let toggle = enabled ? Strings.pick("Click the arrow to turn off", "点击箭头关闭限速") : Strings.pick("Click the arrow to turn on", "点击箭头启用限速")
-            return toggle + " · " + Strings.pick("Right-click → More for settings", "右键 → 更多 → 热点防断网")
+            return toggle + " · " + Strings.pick("Right-click → Hotspot Shaper for settings", "右键 → 热点防断网")
         case .shaperRate: return Strings.pick("Click to adjust the upload limit", "点击数值调整上行限速")
         case .shaperSlider: return Strings.pick("Drag to adjust the upload limit. Release to save.", "拖动调整上行限速，松开保存。")
         default: return ""

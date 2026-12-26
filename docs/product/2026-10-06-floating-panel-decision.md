@@ -794,3 +794,21 @@ very wide flat windows. This supersedes the older decision to omit strip power.
   data; it proves the layout rules, not native rendering or real sensor readings.
 - The canvas boards in design/canvas/ were never rendered by the author; only the
   owner viewed them. Their wide, corner, and strip panels predate rule 5.
+
+## Amendment · Direct network settings and a compact DNS table (2026-12-26)
+
+The owner requested one-click access from the right-click control panel and
+less scrolling when editing many Wi-Fi rules. This supersedes the earlier
+placement under More and the stacked cards for individual networks.
+
+- Keep the three rows of round controls. Two equal tiles below them always open
+  DNS Rules and Hotspot Shaper directly. They show the first resolver and the
+  shaping state or rate, with details on hover. Opening a tile changes no
+  setting. More expands seven settings rows below the tiles.
+- Keep status and the required default rule above the exact Wi-Fi table. The
+  640 pt editor aligns Wi-Fi Name, Rule and Custom DNS under a fixed header.
+  At 380 pt each resolver field gets its own second line. The resizable list
+  uses alternating fills and a dot on the active match, without separators.
+- Preserve names as entered. Keep address order, validation, permission
+  handling, busy locks and draft recovery. The editor accepts pasted address
+  lists and shows full values on hover. Save & Apply remains explicit.

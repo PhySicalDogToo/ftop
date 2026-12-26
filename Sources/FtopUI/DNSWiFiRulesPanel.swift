@@ -25,6 +25,7 @@ public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
     private var operation: UUID?
     private var actionBusy = false
     private var externallyBusy = false
+    private var userSize: NSSize?
 
     public override init() {
         super.init()
@@ -57,10 +58,10 @@ public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
     ) {
         guard session != nil else { return }
         externallyBusy = busy
+        if !content.isDirty && self.configuration != configuration { content.load(configuration) }
         self.configuration = configuration
         self.status = status
         content.applyPalette(palette)
-        if !content.isDirty { content.load(configuration) }
         content.update(status)
         updateControls()
         fit(keepingTop: true)
@@ -110,6 +111,7 @@ public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
     private func endSession() {
         guard session != nil else { return }
         session = nil
+        userSize = nil
         operation = nil
         onClosed?()
     }
@@ -138,6 +140,7 @@ public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
                 "正在保存规则并检查当前 Wi-Fi…"),
             error: false)
         updateControls()
+        fit(keepingTop: true)
         Task { [weak self] in
             guard let self else { return }
             defer {
@@ -192,21 +195,40 @@ public final class DNSWiFiRulesPanel: NSObject, NSWindowDelegate {
         window.standardWindowButton(.closeButton)?.isEnabled = !isBusy
     }
 
+    /// Clamp the proposed height to the useful range for this width. A change
+    /// between compact and wide also changes the height of each table row.
+    public func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let proposed = sender.contentRect(forFrameRect: NSRect(origin: .zero, size: frameSize)).size
+        let width = min(sender.contentMaxSize.width, max(sender.contentMinSize.width, proposed.width))
+        let size = content.fittedSize(width: width, maximumHeight: sender.contentMaxSize.height, preferredHeight: proposed.height)
+        return sender.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard window.inLiveResize else { return }
+        let size = content.bounds.size
+        _ = content.fittedSize(width: size.width, maximumHeight: size.height, preferredHeight: size.height)
+    }
+
+    public func windowDidEndLiveResize(_ notification: Notification) {
+        userSize = content.bounds.size
+        fit(keepingTop: true)
+    }
+
     private func fit(keepingTop: Bool) {
         let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
-        let width = min(
-            PanelStyle.dnsRulesWidth,
-            (visible?.width ?? PanelStyle.dnsRulesWidth)
-                - PanelStyle.dnsRulesPadding * 2)
+        let maxWidth = min(PanelStyle.dnsRulesWidth, (visible?.width ?? .greatestFiniteMagnitude) - PanelStyle.dnsRulesPadding * 2)
+        let width = min(userSize?.width ?? maxWidth, maxWidth)
         let availableHeight =
             (visible?.height ?? .greatestFiniteMagnitude)
             - PanelStyle.dnsRulesPadding * 2
             - (window.frame.height
                 - window.contentRect(forFrameRect: window.frame).height)
-        let size = content.fittedSize(
-            width: width, maximumHeight: availableHeight)
+        let size = content.fittedSize(width: width, maximumHeight: availableHeight, preferredHeight: userSize?.height)
         let top = window.frame.maxY
-        window.setContentSize(size)
+        window.contentMinSize = NSSize(width: min(maxWidth, PanelStyle.dnsRulesCompactWidth), height: min(availableHeight, content.minimumHeight))
+        window.contentMaxSize = NSSize(width: maxWidth, height: availableHeight)
+        if content.bounds.size != size { window.setContentSize(size) }
         if keepingTop {
             window.setFrameTopLeftPoint(
                 NSPoint(x: window.frame.minX, y: top))
@@ -240,7 +262,7 @@ private final class DNSWiFiRulesWindow: NSPanel {
     init() {
         super.init(
             contentRect: .zero,
-            styleMask: [.titled, .closable, .utilityWindow],
+            styleMask: [.titled, .closable, .utilityWindow, .resizable],
             backing: .buffered, defer: false)
         title = Strings.pick("Wi-Fi DNS Rules", "Wi-Fi DNS 规则")
         isReleasedWhenClosed = false

@@ -4,6 +4,8 @@ import Testing
 @testable import FtopCore
 @testable import FtopUI
 
+private let shaperResizeDirectory = ProcessInfo.processInfo.environment["FTOP_SHAPER_RESIZE_RENDER_DIR"]
+
 @MainActor
 @Suite struct UplinkShaperUITests {
     init() { _ = NSApplication.shared }
@@ -19,6 +21,302 @@ import Testing
 
     static var configuration: UplinkShaperConfiguration {
         .init(autoRulesEnabled: true, manualConfig: .init(extraHighPrioPorts: [39933]), wifiRules: [.init(ssid: "Road Wi-Fi")])
+    }
+
+    private static var sixRules: UplinkShaperConfiguration {
+        var config = configuration
+        config.wifiRules += (2...6).map { .init(ssid: "Hotspot \($0)") }
+        return config
+    }
+
+    @Test func resizeBoundsKeepNaturalOpeningAndResetAfterClose() throws {
+        let panel = UplinkShaperPanel()
+        let form = panel.content
+        panel.prepare(configuration: .defaults, status: .init())
+        let window = try #require(form.window)
+        let screen = try #require(window.screen ?? NSScreen.main).visibleFrame
+        let chrome = window.frame.height - window.contentRect(forFrameRect: window.frame).height
+        let maximum = NSSize(
+            width: min(880, screen.width - 2 * PanelStyle.dnsRulesPadding),
+            height: screen.height - chrome - 2 * PanelStyle.dnsRulesPadding)
+        #expect(window.styleMask.contains(.resizable))
+        #expect(window.contentMinSize == NSSize(width: 380, height: 320))
+        #expect(window.contentMaxSize == maximum)
+        let opening = form.bounds.size
+        let natural = try #require(form.scroll.documentView).frame.height + PanelStyle.shaperInset + PanelStyle.controlDisc
+        #expect(opening.width == min(520, maximum.width))
+        #expect(opening.height == min(natural, 810, maximum.height))
+
+        func propose(_ width: CGFloat, _ height: CGFloat) -> NSSize {
+            let frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height))
+            let adjusted = panel.windowWillResize(window, to: frame.size)
+            return window.contentRect(forFrameRect: NSRect(origin: .zero, size: adjusted)).size
+        }
+        #expect(propose(100, 100) == window.contentMinSize)
+        #expect(propose(1800, 2400) == maximum)
+        let chosen = propose(760, 860)
+        #expect(chosen == NSSize(width: min(760, maximum.width), height: min(860, maximum.height)))
+        window.setContentSize(chosen)
+        panel.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        for status in [Self.active, .init(phase: .waiting), .init()] {
+            panel.refresh(configuration: .defaults, status: status, grantStatus: .ready, accessHint: "", palette: .sea, busy: false)
+            #expect(form.bounds.size == chosen)
+        }
+        var closed = 0
+        panel.onClosed = { closed += 1 }
+        window.close()
+        #expect(closed == 1)
+        panel.prepare(configuration: .defaults, status: .init())
+        #expect(form.bounds.size == opening && !panel.isShown)
+    }
+
+    @Test func statsCannotInterruptLiveResizeOrResetTheScrollPosition() throws {
+        let window = LiveResizeWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        let panel = UplinkShaperPanel(window: window)
+        let form = panel.content
+        let config = Self.sixRules
+        var status = Self.active
+        func poll() {
+            status.highQueueStats?.packets += 1
+            panel.refresh(configuration: config, status: status, grantStatus: .ready, accessHint: "", palette: .sea, busy: false)
+        }
+        panel.prepare(configuration: config, status: status, grantStatus: .ready)
+        form.ports.stringValue = "40000"
+        form.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: form.ports))
+        window.resizing = true
+        for size in [NSSize(width: 760, height: 500), NSSize(width: 520, height: 420), NSSize(width: 380, height: 320)] {
+            window.setContentSize(size)
+            panel.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+            #expect(form.scroll.frame.width == size.width && form.bounds.contains(form.save.frame))
+            let frame = window.frame
+            poll()
+            #expect(window.frame == frame && form.bounds.size == size)
+        }
+        window.resizing = false
+        panel.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        let chosen = form.bounds.size
+        let last = try #require(form.rows.last)
+        _ = last.scrollToVisible(last.bounds)
+        let offset = form.scroll.documentVisibleRect.origin
+        try #require(offset.y > 0)
+        for _ in 0..<3 {
+            poll()
+            #expect(form.bounds.size == chosen && form.scroll.documentVisibleRect.origin == offset)
+        }
+        #expect(form.high.stringValue.contains("893"))
+        #expect(form.isDirty && form.ports.stringValue == "40000" && form.rows.last === last)
+        form.setNotice(String(repeating: "The current upload limit could not be applied. ", count: 10), error: true)
+        poll()
+        #expect(window.contentMinSize.height == form.minimumHeight && form.minimumHeight > chosen.height)
+        #expect(form.bounds.height == form.minimumHeight)
+        #expect(form.scroll.frame.height >= PanelStyle.shaperPanelMinBodyHeight)
+        form.setNotice("")
+        poll()
+        #expect(form.bounds.size == chosen && window.contentMinSize.height == PanelStyle.shaperPanelMinHeight)
+        window.close()
+        panel.prepare(configuration: config, status: status, grantStatus: .ready)
+        #expect(form.scroll.documentVisibleRect.origin == .zero && !form.isDirty)
+        #expect(!window.isVisible)
+    }
+
+    @Test func qa37LiveStatsReflow() throws {
+        let previous = Strings.language
+        Strings.language = .en
+        defer { Strings.language = previous }
+        let window = LiveResizeWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        let panel = UplinkShaperPanel(window: window)
+        let form = panel.content
+        form.scroll.scrollerStyle = .legacy
+        let config = Self.sixRules
+        var status = Self.active
+        let short = UplinkShaperQueueStats(queueId: 18002, packets: 999, bytes: 999000, drops: 10)
+        let wrapped = UplinkShaperQueueStats(queueId: 18002, packets: 1000, bytes: 1000000, drops: 10)
+        status.bulkQueueStats = short
+        panel.prepare(configuration: config, status: status, grantStatus: .ready)
+        window.resizing = true
+        window.setContentSize(NSSize(width: 380, height: 320))
+        panel.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+        let document = try #require(form.scroll.documentView)
+        let cell = try #require(form.bulk.cell)
+        func needed() -> CGFloat {
+            let box = NSRect(x: 0, y: 0, width: form.bulk.bounds.width, height: .greatestFiniteMagnitude)
+            return ceil(cell.cellSize(forBounds: box).height)
+        }
+        func scrollToEnd() {
+            document.scroll(NSPoint(x: 0, y: document.bounds.height - form.scroll.contentSize.height))
+            window.layoutIfNeeded()
+        }
+        scrollToEnd()
+        let frame = window.frame
+        let minimum = window.contentMinSize
+        let maximum = window.contentMaxSize
+        let offset = form.scroll.documentVisibleRect.origin
+        let original = needed()
+        try #require(offset.y > 0 && form.bulk.frame.height == original)
+
+        func poll(_ counters: UplinkShaperQueueStats) {
+            status.bulkQueueStats = counters
+            panel.refresh(configuration: config, status: status, grantStatus: .ready, accessHint: "", palette: .sea, busy: false)
+            window.layoutIfNeeded()
+            #expect(window.frame == frame && !window.isVisible)
+            #expect(window.contentMinSize == minimum && window.contentMaxSize == maximum)
+            #expect(form.scroll.documentVisibleRect.origin == offset)
+        }
+
+        poll(wrapped)
+        let pending = form.bulk.frame.height
+        let required = needed()
+        #expect(required > original && pending >= required)
+        #expect(form.bulk.stringValue.contains("1000000") && form.bulk.stringValue.hasSuffix("10\u{a0}drops"))
+        #expect(form.scroll.documentVisibleRect.contains(form.bulk.convert(form.bulk.bounds, to: document)))
+
+        // The new bottom is past the old end. Shrinking clamps only the excess.
+        scrollToEnd()
+        #expect(form.scroll.documentVisibleRect.minY > offset.y)
+        poll(short)
+        #expect(form.bulk.frame.height == original && needed() == original)
+        poll(wrapped)
+        #expect(form.bulk.frame.height == required)
+        window.resizing = false
+        panel.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        window.layoutIfNeeded()
+        #expect(window.frame == frame && form.scroll.documentVisibleRect.origin == offset)
+        #expect(form.bulk.frame.height >= needed() && !window.isVisible)
+    }
+
+    @Test func liveNoticesReflowInsideTheHeldWindow() throws {
+        let window = LiveResizeWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        let panel = UplinkShaperPanel(window: window)
+        let form = panel.content
+        let config = Self.sixRules
+        panel.prepare(configuration: config, status: Self.active, grantStatus: .ready)
+        window.resizing = true
+        window.setContentSize(NSSize(width: 380, height: 320))
+        panel.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
+        let document = try #require(form.scroll.documentView)
+        let offset = NSPoint(x: 0, y: 100)
+        document.scroll(offset)
+        let frame = window.frame
+        let minimum = window.contentMinSize
+        for message in ["Check the upload limit.", String(repeating: "The hotspot rule could not be saved. ", count: 12), "Retry.", ""] {
+            form.setNotice(message, error: true)
+            panel.refresh(configuration: config, status: Self.active, grantStatus: .ready, accessHint: "", palette: .sea, busy: false)
+            window.layoutIfNeeded()
+            #expect(!window.isVisible && window.frame == frame && window.contentMinSize == minimum)
+            #expect(form.scroll.documentVisibleRect.origin == offset)
+            #expect(form.notice.isHidden == message.isEmpty)
+            #expect(form.scroll.frame.height >= PanelStyle.shaperPanelMinBodyHeight)
+            #expect(form.scroll.frame.maxY <= form.notice.frame.minY)
+            #expect(form.notice.frame.maxY <= min(form.close.frame.minY, form.save.frame.minY))
+            #expect(form.close.frame.maxX < form.save.frame.minX)
+            for view in [form.scroll, form.notice, form.close, form.save] as [NSView] where !view.isHidden {
+                #expect(!view.frame.isEmpty && form.bounds.contains(view.frame))
+            }
+            checkFrames(in: document, context: "Live resize with notice length \(message.count)")
+        }
+        window.resizing = false
+        panel.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        #expect(window.frame == frame && form.scroll.documentVisibleRect.origin == offset)
+    }
+
+    @Test func everyShaperCardAndFooterFitsBothScrollerStylesAtUserSizes() throws {
+        let previous = Strings.language
+        defer { Strings.language = previous }
+        for language in [Language.en, .zh] {
+            Strings.language = language
+            for config in [Self.configuration, Self.sixRules] {
+                let panel = UplinkShaperPanel()
+                panel.prepare(configuration: config, status: Self.active, grantStatus: .ready)
+                let form = panel.content
+                let document = try #require(form.scroll.documentView)
+                let window = try #require(form.window)
+                let message = String(repeating: Strings.pick("Check your Wi-Fi rule and try again. ", "请检查热点规则，然后重新应用设置。"), count: 12)
+                for style in [NSScroller.Style.legacy, .overlay] {
+                    form.scroll.scrollerStyle = style
+                    for width: CGFloat in [380, 520, 760, 880] {
+                        for notice in ["", message] {
+                            form.setNotice(notice, error: true)
+                            for requested: CGFloat in [320, 560, 860] {
+                                let size = form.fittedSize(width: width, maximumHeight: 900, preferredHeight: requested)
+                                window.setContentSize(size)
+                                form.layoutSubtreeIfNeeded()
+                                let context = "\(language) \(style) \(size) \(config.wifiRules.count) rules, notice \(notice.count)"
+                                #expect(size.width == width && size.height == max(form.minimumHeight, requested), "\(context)")
+                                #expect(form.scroll.frame.height >= PanelStyle.shaperPanelMinBodyHeight)
+                                #expect(form.notice.isHidden == notice.isEmpty)
+                                #expect(form.scroll.frame.maxY <= form.notice.frame.minY)
+                                #expect(form.notice.frame.maxY <= min(form.close.frame.minY, form.save.frame.minY))
+                                #expect(form.close.frame.maxX < form.save.frame.minX)
+                                for view in [form.scroll, form.notice, form.close, form.save] as [NSView] where !view.isHidden {
+                                    #expect(form.bounds.contains(view.frame), "\(context)")
+                                }
+                                #expect(document.frame.width == form.scroll.contentSize.width, "\(context)")
+                                #expect(form.scroll.documentVisibleRect.minX == 0)
+                                #expect(form.scroll.documentVisibleRect.maxY <= max(document.frame.height, form.scroll.contentSize.height))
+                                checkFrames(in: document, context: context)
+                                #expect(try form.draft() == config)
+                            }
+                        }
+                    }
+                }
+                #expect(!window.isVisible)
+            }
+        }
+    }
+
+    private func checkFrames(in parent: NSView, context: String) {
+        let views = parent.subviews.filter { !$0.isHidden && ($0 is NSControl || $0 is ShaperCard) }
+        for (index, view) in views.enumerated() {
+            if view.frame.isEmpty || !parent.bounds.contains(view.frame) {
+                Issue.record("\(context) \(type(of: view)) \(view.frame) outside \(parent.bounds)")
+            }
+            for other in views.dropFirst(index + 1) where view.frame.intersects(other.frame) {
+                Issue.record("\(context) \(type(of: view)) \(view.frame) overlaps \(type(of: other)) \(other.frame)")
+            }
+            if view is ShaperCard { checkFrames(in: view, context: context) }
+        }
+    }
+
+    @Test(.enabled(if: shaperResizeDirectory != nil))
+    func writeShaperResizeReferences() throws {
+        NSApp.setActivationPolicy(.prohibited)
+        NSApp.finishLaunching()
+        let directory = URL(fileURLWithPath: try #require(shaperResizeDirectory), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previous = Strings.language
+        defer { Strings.language = previous }
+        for language in [Language.en, .zh] {
+            Strings.language = language
+            for dark in [false, true] {
+                for (width, height) in [(760.0, 860.0), (760, 360), (380, 360)] {
+                    let panel = UplinkShaperPanel()
+                    let form = panel.content
+                    let window = try #require(form.window)
+                    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    window.colorSpace = .sRGB
+                    form.scroll.scrollerStyle = .overlay
+                    panel.prepare(configuration: height == 360 ? Self.sixRules : Self.configuration, status: Self.active, grantStatus: .ready)
+                    if height == 360 {
+                        form.setNotice(
+                            Strings.pick(
+                                "The hotspot rule could not be saved.\nCheck the upload limit and try again.",
+                                "未能保存热点规则。\n请检查上行限速后重试。"), error: true)
+                    }
+                    let size = form.fittedSize(width: width, preferredHeight: height)
+                    window.setContentSize(size)
+                    window.layoutIfNeeded()
+                    if width == 380 {
+                        let document = try #require(form.scroll.documentView)
+                        document.scroll(NSPoint(x: 0, y: document.frame.height - form.scroll.contentSize.height))
+                    }
+                    #expect(!window.isVisible && form.bounds.size == size)
+                    let bitmap = try #require(form.bitmapImageRepForCachingDisplay(in: form.bounds))
+                    form.effectiveAppearance.performAsCurrentDrawingAppearance { form.cacheDisplay(in: form.bounds, to: bitmap) }
+                    let name = "shaper-resize-\(language.rawValue)-\(dark ? "dark" : "light")-\(Int(width))x\(Int(height)).png"
+                    try #require(bitmap.representation(using: .png, properties: [:])).write(to: directory.appending(path: name))
+                }
+            }
+        }
     }
 
     @Test func everyTierKeepsSplitShaperTargetsAndBilingualDetailsStable() throws {
@@ -67,7 +365,7 @@ import Testing
                         switch target.action {
                         case .shaperToggle:
                             #expect(text.contains(status.enabled ? Strings.pick("turn off", "关闭限速") : Strings.pick("turn on", "启用限速")))
-                            #expect(text.contains(Strings.pick("Right-click → More", "右键 → 更多")))
+                            #expect(text.contains(Strings.pick("Right-click → Hotspot Shaper", "右键 → 热点防断网")))
                         case .shaperRate:
                             #expect(text.contains(Strings.pick("Click to adjust", "点击数值")))
                             #expect(scene.texts.contains { $0.string == (large ? expanded : compact) && $0.frame.intersects(target.rect) })
@@ -589,4 +887,10 @@ import Testing
             }
         }
     }
+}
+
+/// Exercise the actual live-resize delegate path without ordering a desktop window.
+private final class LiveResizeWindow: NSPanel {
+    var resizing = false
+    override var inLiveResize: Bool { resizing }
 }

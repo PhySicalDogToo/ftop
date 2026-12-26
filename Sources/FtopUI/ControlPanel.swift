@@ -262,6 +262,27 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         init(_ item: Item) { self.item = item }
     }
 
+    private final class Tile {
+        let item: Item
+        let layer = CALayer()
+        let icon = CALayer()
+        let glyph = CALayer()
+        let title = CATextLayer()
+        let detail = CATextLayer()
+        let chevron = CATextLayer()
+        let frame: CGRect
+        init(_ item: Item, frame: CGRect) {
+            self.item = item
+            self.frame = frame
+        }
+
+        var layout: TargetLayout {
+            let parts = [icon, glyph, title, detail, chevron]
+            let visuals = [frame] + parts.map { $0.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
+            return TargetLayout(item: item, discFrame: nil, visualFrames: visuals, hitFrame: frame)
+        }
+    }
+
     private final class Row {
         let item: Item
         let highlight = CALayer()
@@ -280,6 +301,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     private var state: ControlPanel.State
     private var expanded = false
     private var discs: [Disc] = []
+    private var tiles: [Tile] = []
     private var rows: [Row] = []
     private let ring = CAShapeLayer()
     private var hovered: Item?
@@ -340,6 +362,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
             }
             return TargetLayout(item: $0.item, discFrame: $0.layer.frame, visualFrames: visuals, hitFrame: $0.cell)
         }
+            + tiles.map(\.layout)
             + rows.map {
                 TargetLayout(item: $0.item, discFrame: nil, visualFrames: [$0.highlight.frame, $0.title.frame, $0.value.frame], hitFrame: $0.frame)
             }
@@ -347,19 +370,30 @@ final class ControlFace: NSView, NSViewToolTipOwner {
 
     func targetItem(at point: CGPoint) -> Item? { item(at: point) }
 
-    private static let listed: [Item] = [.shows, .interval, .rows, .ranking, .language, .updates, .dns, .shaper, .file]
+    private static let listed: [Item] = [.shows, .interval, .rows, .ranking, .language, .updates, .file]
 
-    /// The Wi-Fi DNS rules action is present only while More is expanded.
-    var dnsRowFrame: CGRect? { rows.first(where: { $0.item == .dns })?.frame }
+    var dnsRowFrame: CGRect? { tiles.first { $0.item == .dns }?.frame }
+    var shaperTileFrame: CGRect? { tiles.first { $0.item == .shaper }?.frame }
+    var hasShaperToolTip: Bool { shaperToolTipTag != nil }
+    var shaperTooltipText: String { UplinkShaperPresentation.summary(state.shaper) }
+    func tileSubtitle(_ item: Item) -> String? { tiles.first { $0.item == item }?.detail.string as? String }
     var dnsTooltipText: String { DNSDetails.tooltip(state.dns) }
     var hasDNSToolTip: Bool { dnsToolTipTag != nil }
     var processRankingRowFrame: CGRect? { rows.first(where: { $0.item == .ranking })?.frame }
 
+    private var tileTop: CGFloat {
+        PanelStyle.controlPadding + PanelStyle.controlRowPitch * 2 + PanelStyle.controlDisc
+            + PanelStyle.controlLabelGap + PanelStyle.controlLabelHeight + PanelStyle.controlTileTopGap
+    }
+
     override var fittingSize: NSSize {
         let width = PanelStyle.controlPadding * 2 + PanelStyle.controlPitchX * CGFloat(max(0, columnCount - 1)) + PanelStyle.controlDisc
-        let cellHeight = PanelStyle.controlDisc + PanelStyle.controlLabelGap + PanelStyle.controlLabelHeight
-        var height = PanelStyle.controlPadding + PanelStyle.controlRowPitch * 2 + cellHeight + PanelStyle.controlPadding - 4
-        if expanded { height += PanelStyle.controlListRow * CGFloat(Self.listed.count) + PanelStyle.controlListGap }
+        var height = tileTop + PanelStyle.controlTileHeight
+        if expanded {
+            height += PanelStyle.controlListGap + PanelStyle.controlListRow * CGFloat(Self.listed.count) + PanelStyle.controlListBottom
+        } else {
+            height += PanelStyle.controlPadding
+        }
         return NSSize(width: width, height: height)
     }
 
@@ -378,7 +412,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     func expand() {
         guard !expanded else { return }
         expanded = true
-        build()
+        build(opening: true)
     }
 
     private func isOn(_ item: Item) -> Bool {
@@ -416,7 +450,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .ranking: Strings.pick("Process ranking", "进程排序")
         case .language: Strings.pick("Language", "语言")
         case .updates: Strings.pick("Updates", "更新")
-        case .dns: Strings.pick("Wi-Fi DNS rules", "Wi-Fi DNS 规则")
+        case .dns: Strings.pick("DNS Rules", "DNS 规则")
         case .shaper: Strings.pick("Hotspot Shaper", "热点防断网")
         case .file: Strings.pick("Open settings file", "打开设置文件")
         }
@@ -468,8 +502,6 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .ranking: ControlPanel.name(of: config.processSort) + "  ›"
         case .language: Self.name(of: config.language) + "  ›"
         case .updates: updatesValue + "  ›"
-        case .shaper: UplinkShaperPresentation.phase(state.shaper.phase) + "  ›"
-        case .dns: Strings.pick("Open…", "打开…") + "  ›"
         case .file: "↗"
         default: ""
         }
@@ -489,7 +521,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
 
     // MARK: Layers
 
-    private func build() {
+    private func build(opening: Bool = false) {
         guard let host = layer else { return }
         if let shaperToolTipTag {
             removeToolTip(shaperToolTipTag)
@@ -505,6 +537,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         }
         host.sublayers?.forEach { $0.removeFromSuperlayer() }
         discs = []
+        tiles = []
         rows = []
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let disc = PanelStyle.controlDisc
@@ -576,10 +609,21 @@ final class ControlFace: NSView, NSViewToolTipOwner {
                 }
             }
 
-            guard expanded else { return }
-            let top =
-                PanelStyle.controlPadding + PanelStyle.controlRowPitch * 2 + disc + PanelStyle.controlLabelGap + PanelStyle.controlLabelHeight + PanelStyle.controlListGap
             let width = fittingSize.width
+            let gap = PanelStyle.controlTileGap
+            let tileWidth = (width - 2 * PanelStyle.controlPadding - gap) / 2
+            for (index, item) in [Item.dns, .shaper].enumerated() {
+                let x = PanelStyle.controlPadding + CGFloat(index) * (tileWidth + gap)
+                let frame = CGRect(x: x, y: tileTop, width: tileWidth, height: PanelStyle.controlTileHeight)
+                let tile = Tile(item, frame: frame)
+                buildTile(tile, scale: scale)
+                tiles.append(tile)
+                host.addSublayer(tile.layer)
+                let tag = addToolTip(frame, owner: self, userData: nil)
+                if item == .dns { dnsToolTipTag = tag } else { shaperToolTipTag = tag }
+            }
+            guard expanded else { return }
+            let top = tileTop + PanelStyle.controlTileHeight + PanelStyle.controlListGap
             for (index, item) in Self.listed.enumerated() {
                 let row = Row(item)
                 row.frame = CGRect(x: 0, y: top + CGFloat(index) * PanelStyle.controlListRow, width: width, height: PanelStyle.controlListRow)
@@ -612,16 +656,11 @@ final class ControlFace: NSView, NSViewToolTipOwner {
                 row.value.frame.origin.x = inner.minX + titleWidth + 12
                 row.value.frame.size.width = inner.width - titleWidth - 12
                 rows.append(row)
-                if item == .shaper { shaperToolTipTag = addToolTip(row.frame, owner: self, userData: nil) }
-                if item == .dns {
-                    dnsToolTipTag = addToolTip(
-                        row.frame, owner: self, userData: nil)
-                }
             }
         }
         CATransaction.commit()
         paint(animated: false)
-        if expanded, !calm {
+        if opening, !calm {
             for row in rows {
                 for part in [row.title, row.value] {
                     let fade = CABasicAnimation(keyPath: "opacity")
@@ -633,6 +672,79 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         }
     }
 
+    private func tileValue(_ item: Item, font: NSFont, width: CGFloat) -> String {
+        if item == .dns {
+            guard let first = state.dns.servers.first else { return Strings.pick("Open…", "打开设置") }
+            let count = state.dns.servers.count
+            let grouped = first + " +\(count - 1)"
+            if count > 1 && (grouped as NSString).size(withAttributes: [.font: font]).width <= width { return grouped }
+            return first
+        }
+        if state.shaper.enabled {
+            let rate = state.shaper.uploadLimitMbps.map(UplinkShaperPresentation.compactRate) ?? "—"
+            return Strings.pick("On · ", "已启用 · ") + rate
+        }
+        switch state.shaper.phase {
+        case .blocked, .unavailable: return Strings.pick("Action required", "需处理")
+        case .authorizationCancelled: return Strings.pick("Cancelled", "已取消授权")
+        case .waiting: return Strings.pick("Waiting", "等待热点")
+        default: return UplinkShaperPresentation.phase(state.shaper.phase)
+        }
+    }
+
+    private func buildTile(_ tile: Tile, scale: CGFloat) {
+        let inset = PanelStyle.controlTileInset
+        let side = PanelStyle.controlTileIcon
+        let root = tile.layer
+        root.frame = tile.frame
+        root.cornerRadius = PanelStyle.controlTileCorner
+        root.cornerCurve = .continuous
+        let center = root.bounds.midY
+        tile.icon.frame = CGRect(x: inset, y: center - side / 2, width: side, height: side)
+        tile.icon.cornerRadius = side / 2
+        let glyph = PanelStyle.controlGlyph
+        let mask = CALayer()
+        mask.contents = glyphImage(tile.item, side: glyph, scale: scale)
+        mask.contentsScale = scale
+        tile.glyph.frame = tile.icon.frame.insetBy(dx: (side - glyph) / 2, dy: (side - glyph) / 2)
+        mask.frame = tile.glyph.bounds
+        tile.glyph.mask = mask
+        root.addSublayer(tile.icon)
+        root.addSublayer(tile.glyph)
+
+        func text(_ layer: CATextLayer, _ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+            let font = NSFont.systemFont(ofSize: size, weight: weight)
+            layer.font = font
+            layer.fontSize = size
+            layer.contentsScale = scale
+            layer.truncationMode = .end
+            layer.foregroundColor = PanelStyle.secondaryColor.cgColor
+            root.addSublayer(layer)
+            return font
+        }
+        let heading = text(tile.title, PanelStyle.controlTileTitleSize, .semibold)
+        let caption = text(tile.detail, PanelStyle.controlTileDetailSize, .regular)
+        let arrow = text(tile.chevron, PanelStyle.controlTileChevronSize, .medium)
+        let arrowHeight = ceil(arrow.ascender - arrow.descender)
+        let arrowWidth = PanelStyle.controlTileChevron
+        let x = tile.icon.frame.maxX + PanelStyle.controlTileIconGap
+        let end = root.bounds.width - inset - arrowWidth
+        let width = end - PanelStyle.controlTileChevronGap - x
+        let gap = PanelStyle.controlTileTextGap
+        let titleHeight = ceil(heading.ascender - heading.descender)
+        let detailHeight = ceil(caption.ascender - caption.descender)
+        let top = floor(center - (titleHeight + gap + detailHeight) / 2)
+        tile.title.frame = CGRect(x: x, y: top, width: width, height: titleHeight)
+        tile.title.string = label(tile.item)
+        tile.title.foregroundColor = PanelStyle.inkColor.cgColor
+        tile.detail.frame = CGRect(x: x, y: tile.title.frame.maxY + gap, width: width, height: detailHeight)
+        tile.detail.truncationMode = .middle
+        tile.detail.string = tileValue(tile.item, font: caption, width: width)
+        tile.chevron.frame = CGRect(x: end, y: center - arrowHeight / 2, width: arrowWidth, height: arrowHeight)
+        tile.chevron.string = "›"
+        tile.chevron.alignmentMode = .center
+    }
+
     /// The glyph as a mask: its color is the layer's, so it can change smoothly.
     private func glyphImage(_ item: Item, side: CGFloat, scale: CGFloat) -> CGImage? {
         let box = CGRect(x: 0, y: 0, width: side, height: side)
@@ -641,8 +753,8 @@ final class ControlFace: NSView, NSViewToolTipOwner {
             switch item {
             case .module(.memory): GlyphArt.draw(.memory, in: box, color: black, context: context)
             case .module(.gpu): GlyphArt.draw(.gpu, in: box, color: black, context: context)
-            case .module(.shaper): GlyphArt.draw(.shaper, in: box, color: black, context: context)
-            case .module(.dns): GlyphArt.draw(.dns, in: box, color: black, context: context)
+            case .shaper, .module(.shaper): GlyphArt.draw(.shaper, in: box, color: black, context: context)
+            case .dns, .module(.dns): GlyphArt.draw(.dns, in: box, color: black, context: context)
             default:
                 guard let name = symbol(item) else { return }
                 let configuration = NSImage.SymbolConfiguration(pointSize: side, weight: .semibold)
@@ -684,6 +796,15 @@ final class ControlFace: NSView, NSViewToolTipOwner {
                 if case .palette(let palette) = entry.item { strong = palette == config.palette || over }
                 entry.label.foregroundColor = (strong ? PanelStyle.inkColor : PanelStyle.secondaryColor).cgColor
             }
+            for tile in tiles {
+                let over = hovered == tile.item
+                tile.layer.backgroundColor = (over ? PanelStyle.controlDiscHoverColor : PanelStyle.controlDiscColor).cgColor
+                let paint: Paint = tile.item == .shaper ? UplinkShaperPresentation.paint(state.shaper) : .secondary
+                let tinted = paint != .secondary
+                tile.icon.backgroundColor = (tinted ? style.color(paint) : PanelStyle.controlDiscColor).cgColor
+                tile.glyph.backgroundColor = (tinted ? PanelStyle.toggleInkColor : PanelStyle.inkColor).cgColor
+                tile.detail.foregroundColor = style.color(paint).cgColor
+            }
             for row in rows {
                 // What the menu bar shows has no effect while the menu bar item is off.
                 let idle = row.item == .shows && !config.menuBar
@@ -706,7 +827,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
     }
 
     private func item(at point: CGPoint) -> Item? {
-        discs.first { $0.cell.contains(point) }?.item ?? rows.first { $0.frame.contains(point) }?.item
+        discs.first { $0.cell.contains(point) }?.item ?? tiles.first { $0.frame.contains(point) }?.item ?? rows.first { $0.frame.contains(point) }?.item
     }
 
     /// Shared hit-testing entry point for an own-view action and its layout checks.
@@ -730,7 +851,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         _ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
         point: NSPoint, userData data: UnsafeMutableRawPointer?
     ) -> String {
-        if tag == shaperToolTipTag { return UplinkShaperPresentation.summary(state.shaper) }
+        if tag == shaperToolTipTag { return shaperTooltipText }
         if tag == dnsToolTipTag { return dnsTooltipText }
         if tag == columnsToolTipTag {
             return Strings.pick(
@@ -742,24 +863,36 @@ final class ControlFace: NSView, NSViewToolTipOwner {
 
     override func mouseDown(with event: NSEvent) {
         pressed = item(at: convert(event.locationInWindow, from: nil))
-        if let entry = discs.first(where: { $0.item == pressed }) { squeeze(entry, down: true) }
+        squeeze(pressed, down: true)
     }
 
     override func mouseUp(with event: NSEvent) {
         let item = pressed
         pressed = nil
-        if let entry = discs.first(where: { $0.item == item }) { squeeze(entry, down: false) }
+        squeeze(item, down: false)
         guard let item, self.item(at: convert(event.locationInWindow, from: nil)) == item else { return }
         activate(item)
     }
 
-    /// A disc gives under the pointer and comes back when let go.
-    private func squeeze(_ entry: Disc, down: Bool) {
-        guard !calm else { return }
+    private func squeeze(_ item: Item?, down: Bool) {
+        let tile = tiles.first { $0.item == item }
+        guard let layer = tile?.layer ?? discs.first(where: { $0.item == item })?.layer else { return }
+        let scale = tile == nil ? PanelStyle.controlPressScale : PanelStyle.controlTilePressScale
+        let from = layer.presentation()?.value(forKeyPath: "transform.scale") ?? scale
         CATransaction.begin()
+        CATransaction.setDisableActions(calm)
         CATransaction.setAnimationDuration(down ? PanelStyle.rowPressDown : PanelStyle.controlTint)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-        entry.layer.setValue(down ? PanelStyle.controlPressScale : 1, forKeyPath: "transform.scale")
+        layer.setValue(down && !calm ? scale : 1, forKeyPath: "transform.scale")
+        if tile != nil && !down && !calm {
+            let spring = CASpringAnimation(keyPath: "transform.scale")
+            spring.fromValue = from
+            spring.toValue = 1
+            spring.stiffness = PanelStyle.controlSpringStiffness
+            spring.damping = PanelStyle.controlSpringDamping
+            spring.duration = spring.settlingDuration
+            layer.add(spring, forKey: "transform.scale")
+        }
         CATransaction.commit()
     }
 
@@ -799,7 +932,7 @@ final class ControlFace: NSView, NSViewToolTipOwner {
         case .quit: onAction?(.quit)
         case .more:
             expanded.toggle()
-            build()
+            build(opening: expanded)
             onResize?()
         case .file: onAction?(.openFile)
         case .shaper: onAction?(.configureShaper)

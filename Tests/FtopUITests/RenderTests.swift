@@ -43,6 +43,26 @@ private let demoFrameCount = ProcessInfo.processInfo.environment["FTOP_DEMO_FRAM
 
 @MainActor
 @Suite struct RenderTests {
+    static func captureControl(appearance: NSAppearance?, expanded: Bool, shaper: UplinkShaperStatus, to url: URL) throws {
+        let dns = DNSState(servers: ["114.114.114.114", "8.8.8.8"], source: .systemDefault)
+        let face = ControlPanel.picture(.init(config: Config(), dns: dns, shaper: shaper), expanded: expanded)
+        let window = NSWindow(contentRect: face.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = appearance
+        let background = NSView(frame: face.frame)
+        background.wantsLayer = true
+        window.contentView = background
+        background.addSubview(face)
+        window.layoutIfNeeded()
+        let bitmap = try #require(sharpBitmap(for: background))
+        background.effectiveAppearance.performAsCurrentDrawingAppearance {
+            background.layer?.backgroundColor = PanelStyle.controlColor.cgColor
+            background.displayIfNeeded()
+            background.cacheDisplay(in: background.bounds, to: bitmap)
+        }
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        #expect(!window.isVisible)
+    }
+
     @Test(.enabled(if: renderDirectory != nil))
     func writeShaperReferences() throws {
         _ = NSApplication.shared
@@ -65,15 +85,9 @@ private let demoFrameCount = ProcessInfo.processInfo.environment["FTOP_DEMO_FRAM
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for language in [Language.en, .zh] {
                 Strings.language = language
-                let face = ControlPanel.picture(.init(config: Config(), shaper: UplinkShaperUITests.active), expanded: true)
-                let window = NSWindow(contentRect: face.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                window.appearance = appearance
-                let background = NSView(frame: face.frame)
-                background.wantsLayer = true
-                window.contentView = background
-                background.addSubview(face)
-                background.effectiveAppearance.performAsCurrentDrawingAppearance { background.layer?.backgroundColor = PanelStyle.controlColor.cgColor }
-                try capture(background, name: "control-\(language.rawValue)-\(tone)")
+                try Self.captureControl(
+                    appearance: appearance, expanded: true, shaper: UplinkShaperUITests.active,
+                    to: directory.appending(path: "control-\(language.rawValue)-\(tone).png"))
                 for status: UplinkShaperStatus in [.init(configuredLimitMbps: 10), UplinkShaperUITests.active] {
                     let popover = ShaperRatePopover()
                     popover.appearance = appearance

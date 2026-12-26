@@ -18,44 +18,24 @@ import Testing
             let face = ControlFace(
                 state: .init(config: Config(), dns: dns))
             let closed = face.fittingSize
-            #expect(face.dnsRowFrame == nil)
-            face.expand()
-            face.frame = NSRect(origin: .zero, size: face.fittingSize)
             let row = try #require(face.dnsRowFrame)
-            #expect(face.bounds.contains(row))
-            #expect(face.hasDNSToolTip)
-            let settings = face.targetLayout.filter { $0.discFrame == nil }
-            let shaper = try #require(settings.first { $0.item == .shaper })
-            #expect(shaper.hitFrame.minY == row.maxY)
-            #expect(
-                face.fittingSize.height
-                    == closed.height + PanelStyle.controlListRow * CGFloat(settings.count)
-                    + PanelStyle.controlListGap)
-
-            let title = Strings.pick("Wi-Fi DNS rules", "Wi-Fi DNS 规则")
-            let value = Strings.pick("Open…", "打开…") + "  ›"
-            let titleWidth = (title as NSString).size(
-                withAttributes: [
-                    .font: NSFont.systemFont(
-                        ofSize: PanelStyle.controlTitleSize,
-                        weight: .medium)
-                ]).width
-            let valueWidth = (value as NSString).size(
-                withAttributes: [
-                    .font: NSFont.systemFont(
-                        ofSize: PanelStyle.controlValueSize)
-                ]).width
-            #expect(
-                titleWidth + valueWidth
-                    < row.width - PanelStyle.controlPadding * 2)
-
+            let shaper = try #require(face.shaperTileFrame)
+            #expect(row.maxX + PanelStyle.controlTileGap == shaper.minX)
+            #expect(row.size == shaper.size && row.minY == shaper.minY)
+            #expect(face.hasDNSToolTip && face.hasShaperToolTip)
+            #expect(face.tileSubtitle(.dns) == "114.114.114.114 +1")
             var actions: [ControlFace.Action] = []
             var writes = 0
             face.onAction = { actions.append($0) }
             face.onChange = { _, _, _ in writes += 1 }
             #expect(
                 face.activate(at: CGPoint(x: row.midX, y: row.midY)))
-            #expect(actions == [.configureDNSRules])
+            face.expand()
+            #expect(face.dnsRowFrame == row && face.shaperTileFrame == shaper)
+            #expect(face.hasDNSToolTip && face.hasShaperToolTip)
+            #expect(face.fittingSize.height == row.maxY + PanelStyle.controlListGap + PanelStyle.controlListRow * 7 + PanelStyle.controlListBottom)
+            #expect(face.activate(at: CGPoint(x: row.midX, y: row.midY)))
+            #expect(actions == [.configureDNSRules, .configureDNSRules])
             #expect(writes == 0)
             #expect(face.dnsTooltipText.contains("114.114.114.114"))
             #expect(face.dnsTooltipText.contains("2001:4860:4860::8888"))
@@ -64,8 +44,8 @@ import Testing
                     Strings.pick(
                         "Source: System default", "来源：系统默认")))
             face.collapse()
-            #expect(face.dnsRowFrame == nil)
-            #expect(!face.hasDNSToolTip)
+            #expect(face.dnsRowFrame == row)
+            #expect(face.hasDNSToolTip && face.hasShaperToolTip)
             #expect(face.fittingSize == closed)
         }
     }

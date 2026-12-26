@@ -685,8 +685,8 @@ public struct SceneBuilder {
         if dns.servers.count > 20 {
             lines.append(
                 Strings.pick(
-                    "More addresses: More → Wi-Fi DNS rules",
-                    "更多地址：更多 → Wi-Fi DNS 规则"))
+                    "Right-click → DNS Rules for all addresses",
+                    "右键 → DNS 规则，查看全部地址"))
         }
         if dns.servers.isEmpty, let reason = dns.unavailableReason { lines.append(reason) }
         return lines.joined(separator: "\n")

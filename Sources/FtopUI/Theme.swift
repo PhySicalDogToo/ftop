@@ -219,6 +219,21 @@ public struct PanelStyle: Equatable, Sendable {
     static let controlRingGap: CGFloat = 2
     /// A disc under a press shrinks to this.
     static let controlPressScale: CGFloat = 0.9
+    static let controlTilePressScale: CGFloat = 0.97
+    static let controlTileHeight: CGFloat = 52
+    static let controlTileCorner: CGFloat = 14
+    static let controlTileGap: CGFloat = 10
+    static let controlTileTopGap: CGFloat = 14
+    static let controlTileInset: CGFloat = 10
+    static let controlTileIcon: CGFloat = 26
+    static let controlTileIconGap: CGFloat = 8
+    static let controlTileTextGap: CGFloat = 2
+    static let controlTileChevron: CGFloat = 9
+    static let controlTileChevronGap: CGFloat = 4
+    static let controlTileChevronSize: CGFloat = 17
+    static let controlTileTitleSize: CGFloat = 12.5
+    static let controlTileDetailSize: CGFloat = 11.5
+    static let controlListBottom: CGFloat = 16
     /// Turning a switch on: color spreads from the center, passes full size once and settles.
     static let controlSpringStiffness: CGFloat = 380
     static let controlSpringDamping: CGFloat = 22
@@ -232,22 +247,67 @@ public struct PanelStyle: Equatable, Sendable {
 
     // Event-driven Wi-Fi DNS rules. This native utility surface uses the same
     // spacing, rounded tracks, type scale, and status colors as the main panel.
-    static let dnsRulesWidth: CGFloat = 520
+    static let dnsRulesWidth: CGFloat = 640
     static let dnsRulesCompactWidth: CGFloat = 380
     static let dnsRulesPadding: CGFloat = 20
     static let dnsRulesGap: CGFloat = 12
     static let dnsRulesButtonGap: CGFloat = 8
     static let dnsRulesCardInset: CGFloat = 12
     static let dnsRulesCardCorner: CGFloat = 12
-    static let dnsRulesRuleGap: CGFloat = 10
-    static let dnsRulesRulesHeight: CGFloat = 300
-    static let dnsRulesRulesMinimumHeight: CGFloat = 112
-    static let dnsRulesAddressHeight: CGFloat = 58
-    static let dnsRulesAddressSize: CGFloat = 12
+    static let dnsRulesRulesMinimumHeight: CGFloat = 72
+    static let dnsRulesAddressSize: CGFloat = 11.5
     static let dnsRulesProgressSize: CGFloat = 16
-    static let dnsRulesStatusDot: CGFloat = 10
+    static let dnsRulesStatusDot: CGFloat = 9
+    static let dnsSaveCorner: CGFloat = 7
+    static let dnsSavePadding: CGFloat = 13
+    static let dnsRulesHeadingSize: CGFloat = 14
+    static let dnsRulesCaptionSize: CGFloat = 11.5
+    static let dnsRulesControlHeight: CGFloat = 24
+    static let dnsRulesLineGap: CGFloat = 4
+    static let dnsRulesMaxLines = 3
+    static let dnsDefaultModeWidth: CGFloat = 138
+    static let dnsTableWideThreshold: CGFloat = 540
+    static let dnsTableInset: CGFloat = 10
+    static let dnsTableLeading: CGFloat = 16
+    static let dnsTableHeaderHeight: CGFloat = 30
+    static let dnsTableRowHeight: CGFloat = 36
+    static let dnsTableCompactRowHeight: CGFloat = 64
+    static let dnsTableVisibleRows: CGFloat = 8
+    static let dnsTableCompactVisibleRows: CGFloat = 4
+    static let dnsTableRemoveWidth: CGFloat = 24
+    static let dnsTableModeMin: CGFloat = 120
+    static let dnsTableDot: CGFloat = 6
+    static let dnsTableTextInset: CGFloat = 4
+    static let dnsTableHeaderColor = nsDynamic(light: 0x111827, dark: 0xFFFFFF, lightAlpha: 0.055, darkAlpha: 0.075)
+    static let dnsTableAltRowColor = nsDynamic(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.42, darkAlpha: 0.045)
+    static let dnsTableActiveRowColor = nsDynamic(light: 0x1C9A50, dark: 0x4FD17F, lightAlpha: 0.14, darkAlpha: 0.16)
+
+    /// Shared horizontal positions for the fixed header and every editable row.
+    struct DNSColumns {
+        let name, mode, addresses, remove: CGRect
+        init(width: CGFloat, compact: Bool) {
+            let gap = dnsRulesButtonGap
+            let control = dnsRulesControlHeight
+            let right = width - dnsTableInset
+            let removeX = right - dnsTableRemoveWidth
+            let available = removeX - dnsTableLeading - gap
+            let modeWidth = max(dnsTableModeMin, (available * 0.21).rounded())
+            let nameWidth = compact ? available - gap - modeWidth : (available * 0.32).rounded()
+            let y = compact ? (dnsTableCompactRowHeight - 2 * control - dnsRulesLineGap) / 2 : (dnsTableRowHeight - control) / 2
+            name = CGRect(x: dnsTableLeading, y: y, width: nameWidth, height: control)
+            mode = CGRect(x: name.maxX + gap, y: y, width: modeWidth, height: control)
+            let x = compact ? name.minX : mode.maxX + gap
+            addresses = CGRect(x: x, y: compact ? name.maxY + dnsRulesLineGap : y, width: (compact ? right : removeX - gap) - x, height: control)
+            remove = CGRect(x: removeX, y: y, width: dnsTableRemoveWidth, height: control)
+        }
+    }
     static let utilityBackgroundColor = NSColor.windowBackgroundColor
 
+    static let shaperPanelWidth: CGFloat = 520
+    static let shaperPanelMinWidth: CGFloat = 380
+    static let shaperPanelMaxWidth: CGFloat = 880
+    static let shaperPanelMinHeight: CGFloat = 320
+    static let shaperPanelMinBodyHeight: CGFloat = 180
     static let shaperNumberWidth: CGFloat = 62
     static let shaperInterfaceWidth: CGFloat = 100
     static let shaperPanelHeight: CGFloat = 810

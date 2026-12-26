@@ -246,6 +246,7 @@ enum ProcessNetworkFixture {
             let row = try #require(face.processRankingRowFrame)
             #expect(face.bounds.contains(row))
             #expect(!row.intersects(try #require(face.dnsRowFrame)))
+            #expect(!row.intersects(try #require(face.shaperTileFrame)))
             var selected: [(ProcessSort, String, String)] = []
             face.onChange = { config, key, value in selected.append((config.processSort, key, value)) }
             for (index, sort) in ProcessSort.allCases.enumerated() {
